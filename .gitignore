@@ -1,0 +1,13 @@
+# Local build tree, if you ever reproduce a build on your own machine
+openwrt/
+*.log
+
+memory/
+
+# CI log archives / run artifacts
+logs_*/
+
+*.env
+
+# macOS metadata
+.DS_Store

@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Patch lede's first-boot generators so a clean flash and a factory reset come
+# up with this build's defaults:
+#  - guard the default-settings root-password seed with an empty-field check
+#    so a changed password always survives sysupgrade;
+#  - hostname, timezone, Wi-Fi SSID and LAN subnet (opinionated; edit the
+#    replacements in the python block below to change them).
+# Generators are patched rather than a runtime script, so both a clean boot and
+# a factory reset use them; "Keep settings" keeps user config.
+#
+# Usage: scripts/patch-default-settings.sh [path-to-openwrt-tree]
+set -euo pipefail
+
+ROOT="${1:-openwrt}"
+FILE="$ROOT/package/lean/default-settings/files/zzz-default-settings"
+
+[ -f "$FILE" ] || {
+	echo "patch-default-settings: missing $FILE" >&2
+	exit 1
+}
+
+if grep -q 'AX6000_PASSWORD_GUARD' "$FILE"; then
+	echo "patch-default-settings: password guard already patched"
+else
+python3 - "$FILE" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as fh:
+    text = fh.read()
+
+old1 = "sed -i 's/root::0:0:99999:7:::/root:$1$V4UetPzk$CYXluq4wUazHjmCDBCqXF.:0:0:99999:7:::/g' /etc/shadow"
+old2 = "sed -i 's/root:::0:99999:7:::/root:$1$V4UetPzk$CYXluq4wUazHjmCDBCqXF.:0:0:99999:7:::/g' /etc/shadow"
+old = old1 + "\n" + old2
+
+if old not in text:
+    raise SystemExit("patch-default-settings: expected root-password lines not found")
+
+new = (
+    "# AX6000_PASSWORD_GUARD: only seed the default password on first boot.\n"
+    "if grep -q '^root::' /etc/shadow; then\n"
+    + old1 + "\n"
+    + old2 + "\n"
+    "fi"
+)
+
+text = text.replace(old, new, 1)
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(text)
+PY
+
+grep -n -A4 'AX6000_PASSWORD_GUARD' "$FILE"
+fi
+
+# ---------------------------------------------------------------------------
+# First-boot identity defaults (hostname, timezone, SSID, LAN subnet).
+# Strict patterns: if lede renames or reformats these lines the build fails
+# here instead of silently shipping the old defaults.
+python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+
+edits = [
+    (
+        "package/base-files/files/bin/config_generate",
+        [
+            ("\t\tset system.@system[-1].hostname='LEDE'",
+             "\t\tset system.@system[-1].hostname='bananawrt'"),
+            ("\t\tset system.@system[-1].timezone='GMT0'",
+             "\t\tset system.@system[-1].timezone='JST-9'"),
+            ("\t\tset system.@system[-1].zonename='UTC'",
+             "\t\tset system.@system[-1].zonename='Asia/Tokyo'"),
+            ('lan) ipad=${ipaddr:-"192.168.1.1"} ;;',
+             'lan) ipad=${ipaddr:-"192.168.111.1"} ;;'),
+        ],
+    ),
+    (
+        "package/lean/default-settings/files/zzz-default-settings",
+        [
+            ("\tset system.@system[0].timezone='CST-8'",
+             "\tset system.@system[0].timezone='JST-9'"),
+            ("\tset system.@system[0].zonename='Asia/Shanghai'",
+             "\tset system.@system[0].zonename='Asia/Tokyo'"),
+        ],
+    ),
+    (
+        "package/kernel/mac80211/files/lib/wifi/mac80211.sh",
+        [
+            ('[ -n "$ssid" ] || ssid="LEDE"',
+             '[ -n "$ssid" ] || ssid="bananawrt"'),
+        ],
+    ),
+]
+
+errors = []
+for rel, pairs in edits:
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        errors.append(f"missing file: {rel}")
+        continue
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    changed = 0
+    for old, new in pairs:
+        if new in text:
+            continue  # already patched
+        if old not in text:
+            errors.append(f"pattern not found in {rel}: {old!r}")
+            continue
+        text = text.replace(old, new, 1)
+        changed += 1
+    if changed:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+if errors:
+    for err in errors:
+        print(f"patch-default-settings: {err}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("patch-default-settings: lede first-boot defaults patched")
+PY

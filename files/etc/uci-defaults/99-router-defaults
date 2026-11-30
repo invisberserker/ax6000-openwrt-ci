@@ -1,0 +1,32 @@
+#!/bin/sh
+# Router defaults that keep the proxy path safe. Runs from uci-defaults on
+# every new rootfs, including a "Keep settings" upgrade.
+
+# Offloading bypasses TPROXY/TUN and leaks proxy traffic.
+uci -q set firewall.@defaults[0].flow_offloading='0'
+uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+
+# lede's firewall4 re-applies firewall.@defaults[0].tcpcca on every start and
+# ships 'cubic', which would override BBR on each boot.
+uci -q set firewall.@defaults[0].tcpcca='bbr'
+uci -q commit firewall
+
+# Keeps ~1 Gbps NAT on the 4x A53 without offload.
+uci -q get network.globals >/dev/null 2>&1 || uci -q set network.globals='globals'
+uci -q set network.globals.packet_steering='1'
+uci -q commit network
+
+# No RTC: sync the clock before TLS/REALITY is used.
+[ -x /etc/init.d/htpdate ] && /etc/init.d/htpdate enable
+
+# OpenClash "Small Flash Memory" must stay 0: with 1, the init script moves the
+# baked core/geodata to /tmp on every start, so after a reboot they are gone
+# from /etc and /tmp and OpenClash tries to re-download them.
+uci -q set openclash.config.small_flash_memory='0'
+uci -q commit openclash
+
+# The keep-settings archive is normally removed by /etc/init.d/done; drop a
+# stray one (interrupted first boot) so it cannot occupy the overlay.
+rm -f /sysupgrade.tgz
+
+exit 0

@@ -1,0 +1,230 @@
+#!/bin/sh
+# Switch the active proxy safely. Called detached from LuCI
+# (Services -> Proxy Switch); manual use:
+#   proxy-switch openclash|xray|off
+#
+# Stops both cores, waits for them to exit, rebuilds dnsmasq/firewall state and
+# starts the selected proxy. LuCI must never wait for it, so it always runs in
+# the background; state goes to /tmp/proxy-switch.log and
+# /tmp/proxy-switch.state.
+set -u
+
+# If some caller ever runs this from a CGI/LuCI request, keep the CGI pipes
+# clean: uhttpd parses whatever a child writes to stdout as CGI headers and
+# kills the request after 60 s. Log to a file instead.
+LOG=/tmp/proxy-switch.log
+exec </dev/null
+
+MODE="${1:-}"
+FORCE="${2:-}"
+case "$MODE" in
+	openclash|xray|off) ;;
+	*)
+		echo "usage: proxy-switch openclash|xray|off" >&2
+		exit 1
+		;;
+esac
+
+STATE=/tmp/proxy-switch.state
+LOCK=/var/lock/proxy-switch.lock
+PIDFILE=$LOCK/pid
+
+log() {
+	logger -t proxy-switch "$*" 2>/dev/null
+	echo "$(date '+%F %T') $*" >>"$LOG"
+}
+
+# Serialise concurrent invocations (double click / previous switch still busy).
+# If another instance is alive, leave it alone: it will converge to the mode the
+# user selected because it re-reads uci right before starting. A lock dir whose
+# pid is gone is stale and gets cleaned up.
+mkdir -p /var/lock 2>/dev/null
+if ! mkdir "$LOCK" 2>/dev/null; then
+	oldpid="$(cat "$PIDFILE" 2>/dev/null)"
+	if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+		log "another proxy-switch instance (pid $oldpid) is running, aborting"
+		exit 0
+	fi
+	log "removing stale proxy-switch lock (no live pid)"
+	rm -rf "$LOCK"
+	mkdir "$LOCK" 2>/dev/null || {
+		log "could not take the proxy-switch lock, aborting"
+		exit 0
+	}
+fi
+echo "$$" >"$PIDFILE"
+trap 'rm -f "$PIDFILE"; rmdir "$LOCK" 2>/dev/null' EXIT
+
+# Keep the log bounded (it lives in tmpfs).
+[ -f "$LOG" ] && [ "$(wc -l <"$LOG" 2>/dev/null || echo 0)" -gt 400 ] && {
+	tail -n 200 "$LOG" >"$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+}
+
+uci_get() { uci -q get "proxy_switch.main.$1" 2>/dev/null; }
+
+OLD_MODE="$(uci_get mode)"
+log "switch requested: old=$OLD_MODE new=$MODE"
+
+# Persist the choice and the boot-time state before stopping anything, so the
+# stop routines see the final enable flags and clean their DNS/nft state.
+uci set proxy_switch.main.mode="$MODE"
+case "$MODE" in
+	openclash)
+		uci set openclash.config.enable=1
+		/etc/init.d/openclash enable 2>/dev/null
+		/etc/init.d/shadowsocksr disable 2>/dev/null
+		;;
+	xray)
+		uci set openclash.config.enable=0
+		/etc/init.d/openclash disable 2>/dev/null
+		/etc/init.d/shadowsocksr enable 2>/dev/null
+		;;
+	off)
+		uci set openclash.config.enable=0
+		/etc/init.d/openclash disable 2>/dev/null
+		/etc/init.d/shadowsocksr disable 2>/dev/null
+		;;
+esac
+uci commit proxy_switch
+uci commit openclash
+
+# luci-app-ssr-plus registers its "config.change -> restart" trigger through
+# /etc/init.d/ucitrack, which only picks up *enabled* non-procd services.
+# 99-proxy-defaults deliberately keeps /etc/init.d/shadowsocksr disabled at
+# boot (its boot() ignores any enable flag), so the trigger is not registered
+# on a fresh boot. Refresh the trigger table now that we just enabled the
+# service, otherwise "Save & Apply" in the ssr-plus pages writes uci but never
+# restarts the daemon - which is what made the page stay at NOT RUNNING.
+if [ "$MODE" = "xray" ]; then
+	/etc/init.d/ucitrack restart >/dev/null 2>&1
+fi
+
+# A core is any process the two apps start for the actual proxy engine.
+# Comm-name matching (pgrep -x) is used on purpose: a cmdline match (pgrep -f)
+# can hit the very shell/agent whose argv contains the pattern.
+core_pids() {
+	{
+		pgrep -x clash 2>/dev/null
+		pgrep -x clash_meta 2>/dev/null
+		pgrep -x mihomo 2>/dev/null
+		pgrep -x xray 2>/dev/null
+		pgrep -x v2ray 2>/dev/null
+		pgrep -x ssr-retcp 2>/dev/null
+		pgrep -x ssr-redir 2>/dev/null
+		pgrep -x ss-local 2>/dev/null
+		pgrep -x ssr-local 2>/dev/null
+		pgrep -f '/var/etc/ssrplus/bin/' 2>/dev/null
+	} | sort -u
+}
+
+clash_running() {
+	pgrep -x clash >/dev/null 2>&1 || pgrep -x clash_meta >/dev/null 2>&1 || pgrep -x mihomo >/dev/null 2>&1
+}
+
+xray_running() {
+	pgrep -x xray >/dev/null 2>&1 || pgrep -x v2ray >/dev/null 2>&1 || pgrep -x ssr-retcp >/dev/null 2>&1 || pgrep -f '/var/etc/ssrplus/bin/' >/dev/null 2>&1
+}
+
+# Skip the disruptive part when nothing actually changes and the selected
+# proxy is already up (Save & Apply is often pressed twice). `force` (second
+# argument) always performs the full stop/start cycle.
+if [ "$OLD_MODE" = "$MODE" ] && [ "$FORCE" != "force" ]; then
+	already=0
+	case "$MODE" in
+		off)
+			[ -z "$(core_pids)" ] && already=1
+			;;
+		openclash)
+			clash_running && already=1
+			;;
+		xray)
+			xray_running && already=1
+			;;
+	esac
+	if [ "$already" = "1" ]; then
+		log "mode=$MODE already active, nothing to do"
+		echo "mode=$MODE rc=0 running=$([ "$MODE" = off ] && echo 0 || echo 1) changed=0 ts=$(date +%s)" >"$STATE"
+		exit 0
+	fi
+fi
+
+# Stop both. Their stop routines remove their own DNS snippets and nft chains.
+/etc/init.d/openclash stop >/dev/null 2>&1
+/etc/init.d/shadowsocksr stop >/dev/null 2>&1
+
+# Wait for the cores to exit before rebuilding the firewall/DNS state.
+i=0
+while [ "$i" -lt 15 ]; do
+	[ -z "$(core_pids)" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+if [ -n "$(core_pids)" ]; then
+	log "warning: core(s) still alive after 15 s, forcing kill: $(core_pids | tr '\n' ' ')"
+	core_pids | xargs -r kill -9 2>/dev/null
+	sleep 1
+fi
+
+# Clean base in all three modes.
+/etc/init.d/dnsmasq restart >/dev/null 2>&1
+/etc/init.d/firewall restart >/dev/null 2>&1
+
+# Start the selected proxy. `timeout` only guards against a hung init script;
+# the actual daemons are backgrounded by their own init scripts.
+run_start() {
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 600 "$@"
+	else
+		"$@"
+	fi
+}
+
+rc=0
+case "$MODE" in
+	openclash)
+		run_start /etc/init.d/openclash start >>"$LOG" 2>&1
+		rc=$?
+		;;
+	xray)
+		run_start /etc/init.d/shadowsocksr start >>"$LOG" 2>&1
+		rc=$?
+		;;
+	off)
+		rc=0
+		;;
+esac
+
+# Give the daemon a moment to bind its ports, then report what is really up.
+# A few retries because Xray/OpenClash may need a second or two after the init
+# script returns.
+running=0
+n=0
+while [ "$n" -lt 10 ]; do
+	case "$MODE" in
+		openclash) clash_running && { running=1; break; } ;;
+		xray)      xray_running  && { running=1; break; } ;;
+		off)       break ;;
+	esac
+	sleep 1
+	n=$((n + 1))
+done
+
+if [ "$MODE" != "off" ] && [ "$running" = "0" ]; then
+	log "ERROR: mode=$MODE started but no $MODE core process was found (rc=$rc)"
+	case "$MODE" in
+		openclash)
+			log "---- tail of OpenClash start log (/tmp/openclash_start.log) ----"
+			tail -n 40 /tmp/openclash_start.log 2>/dev/null >>"$LOG"
+			tail -n 20 /tmp/openclash.log 2>/dev/null >>"$LOG"
+			;;
+		xray)
+			log "---- tail of /var/log/ssrplus.log ----"
+			tail -n 40 /var/log/ssrplus.log 2>/dev/null >>"$LOG"
+			;;
+	esac
+	[ "$rc" = "0" ] && rc=1
+fi
+
+log "finished: mode=$MODE rc=$rc running=$running"
+echo "mode=$MODE rc=$rc running=$running changed=1 ts=$(date +%s)" >"$STATE"
+exit "$rc"

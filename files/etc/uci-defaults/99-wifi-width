@@ -1,0 +1,58 @@
+#!/bin/sh
+# Seed the markers consumed by /etc/init.d/wifi-width-apply (START=21).
+#
+# uci-defaults run before /etc/config/wireless exists on a clean flash and
+# before netifd applies the regulatory domain, so they cannot read `iw phy`.
+# They only decide whether the post-network service has work to do:
+#  - no wireless config: clean flash/factory reset -> seed (5 GHz 160 MHz,
+#    2.4 GHz 40 MHz);
+#  - carried config: repair only broken/narrow 5 GHz settings (auto/165 or a
+#    width below 80 MHz); a deliberate 80 MHz channel such as 149 is kept.
+CFG="${CFG:-/etc/config/wireless}"
+UCI="${UCI:-uci}"
+MARK_SEED="${MARK_SEED:-/etc/wifi-width-seed}"
+MARK_REPAIR="${MARK_REPAIR:-/etc/wifi-width-repair}"
+TOOL="${TOOL:-/usr/sbin/wifi-width-fix}"
+
+[ -x "$TOOL" ] || exit 0
+
+if [ ! -s "$CFG" ]; then
+	touch "$MARK_SEED"
+	exit 0
+fi
+
+need_seed=0
+need_repair=0
+for sec in $($UCI show wireless 2>/dev/null |
+	sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+	band="$($UCI -q get "wireless.$sec.band")"
+	hw="$($UCI -q get "wireless.$sec.hwmode")"
+	case "$band$hw" in
+	*5g*|*a*) ;;
+	*) continue ;;
+	esac
+	ch="$($UCI -q get "wireless.$sec.channel")"
+	ht="$($UCI -q get "wireless.$sec.htmode")"
+	# Generator default (36 + HE80) seen here means the hotplug beat
+	# uci-defaults on a clean flash; it is still un-migrated, so seed it.
+	if [ "$ch" = "36" ]; then
+		case "$ht" in
+		*160) ;;          # already at the target width
+		*80) need_seed=1 ;; # generator default, still 80 MHz
+		esac
+	fi
+	case "$ch" in
+	''|0|auto|165) need_repair=1 ;;
+	esac
+	case "$ht" in
+	*160|*80) ;;
+	*) need_repair=1 ;;
+	esac
+done
+
+if [ "$need_seed" = 1 ]; then
+	touch "$MARK_SEED"
+elif [ "$need_repair" = 1 ]; then
+	touch "$MARK_REPAIR"
+fi
+exit 0

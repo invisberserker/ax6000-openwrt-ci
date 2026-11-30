@@ -1,0 +1,346 @@
+# Redmi AX6000 — lede firmware build
+
+Self-built lede firmware for the **Xiaomi Redmi AX6000** (MediaTek MT7986A,
+128 MB NAND, 512 MB RAM), built by GitHub Actions from
+[coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) master with the
+default kernel (6.18), firewall4/nftables and opkg.
+
+The image is static: every package is baked into the read-only squashfs and
+remote opkg feeds are cleared on first boot. To change packages, rebuild — do
+not install at runtime.
+
+Two proxy stacks are baked in, but **neither starts until you pick one**:
+
+- **OpenClash + mihomo** (pinned core, see [Proxy](#proxy))
+- **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
+
+Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
+`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, Argon theme and
+zh-cn LuCI. The Proxy Switch page and its helper are in `files/`.
+
+## Design decisions
+
+Short rationale for the non-obvious choices, so they are not regressed by
+accident:
+
+| Decision | Why |
+|---|---|
+| 5 GHz defaults to **HE160** (verified by the first-boot migration) | The radio is 160 MHz-capable; 160 MHz lets a 2x2 client saturate the 1 GbE ports. Stock lede always generates HE80 and LuCI only offers 160 on a fixed 1..100 channel. |
+| 2.4 GHz defaults to **HE40 + `noscan`** | The generator hardcodes 20 MHz; the 4x4 radio can do 40 MHz. `noscan` forces it (hostapd otherwise drops to 20 MHz). |
+| Width migration runs **after network/wifi is up**, then verifies the live AP width | At uci-defaults time the radio and regdb are not up, so `iw phy` shows no usable 5 GHz channel. Applying early silently leaves 80 MHz. The service reverts and retries once on failure, so 5 GHz can never be lost. |
+| **No flow offloading, no hardware offload, no WED** | All of them bypass netfilter. While a proxy is active, filtered/TPROXY'd traffic must stay in the software path. They also cannot beat the 1 GbE port ceiling. |
+| **BBR + fq** enabled | Improves TCP that the router terminates itself (proxy upstream legs, downloads, DNS/TCP). Forwarded NAT traffic and Wi-Fi airtime are unaffected. |
+| `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
+| Remote opkg feeds disabled, signature check restored | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
+| Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
+| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
+
+Opinionated defaults (hostname, SSID, timezone, LAN subnet, initial root
+password) are seeded by `scripts/patch-default-settings.sh`. They are a matter
+of taste and are intentionally not documented here — change that script if you
+want your own values.
+
+## Hardware notes
+
+- MT7986A, 4x4 2.4 GHz + 4x4 5 GHz (open-source **mt76** driver), 128 MB NAND,
+  512 MB RAM.
+- The router has four **1 GbE** ports; the 2.5 Gb/s link is internal
+  (CPU↔switch) and cannot be reached from a port.
+- Measured with an HE160 2x2 Wi-Fi 6 client: 2401.9 Mbit/s link rate and
+  **~940 Mbit/s / ~113 MiB/s** to a wired 1 GbE peer — i.e. the port ceiling,
+  not the Wi-Fi limit. 160 MHz is the fast and stable setting on this
+  image/driver pair; 80 MHz works too and is the documented fallback.
+
+## Build
+
+Actions → **Build lede for Redmi AX6000** → **Run workflow**.
+
+- The only input is `lede_ref` (default `master`); pin a full commit SHA for a
+  rollback build. Feeds still come from current heads.
+- The workflow verifies the host toolchain non-interactively, applies the
+  patches in `scripts/` (lede host-tools ordering race, first-boot defaults),
+  bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
+  revisions in `sources.lock`, and fails on missing/forbidden packages, an
+  over-size image, or a mismatched sysupgrade `BOARD`.
+- A successful run creates a GitHub Release with the sysupgrade image,
+  manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
+- Release tags and titles use the build date:
+  `build-<date>-<run>-<attempt>` / `AX6000 firmware <date> <run>`; the
+  sysupgrade image is stamped the same way,
+  `...-sysupgrade-<date>.bin`. The workflow records the date once before
+  compiling, so tag, title, image name and `SHA256SUMS` always agree.
+- Artifacts are named `ax6000-firmware-<run>-<attempt>`.
+
+`sources.lock` is a rollback record, not a forward-compatibility promise: a
+later feed snapshot is still a fresh build.
+
+## Flash and recovery
+
+LuCI → System → Backup / Flash Firmware → upload the sysupgrade image.
+
+- **Uncheck “Keep settings”** for the first flash or when changing firmware
+  lineage; check it for a same-profile rebuild.
+- Optionally validate first: `sysupgrade -T <image>`; if it rejects the image,
+  do not flash it.
+- “Keep settings” preserves the whole `/etc/config/` (network, wireless, DHCP,
+  firewall, proxy nodes), the root password and SSH host keys, plus the
+  OpenClash `config/`/`custom/`/`overwrite/` data. It intentionally resets the
+  proxy mode to Off and re-applies the image defaults for flow
+  offloading/packet steering.
+- Recovery: power off, hold Reset, power on for ~15 s, open
+  `http://192.168.31.1` and flash a known-good factory/sysupgrade image. The
+  bootloader is never touched by this project.
+
+Partition layout matters (one UBI with `kernel`/`rootfs`/`rootfs_data` vs the
+U-Boot “stock” layout). Check before flashing:
+
+```sh
+ubus call system board          # board_name must be xiaomi,redmi-router-ax6000
+ubinfo -a                       # expect kernel, rootfs, rootfs_data
+```
+
+If the layout differs, switch it in U-Boot and flash from the recovery page —
+never by sysupgrade from the running system.
+
+## First boot
+
+- The image patches lede's generators, so a clean flash (and a factory reset)
+  comes up with the seeded defaults from `scripts/patch-default-settings.sh`.
+  The Wi-Fi is open and the root password is a well-known default: set a WPA
+  key and a new password immediately.
+- No proxy is running: OpenClash ships disabled and ssr-plus is disabled at the
+  rc.d level (its `boot()` ignores the enable flag). Select exactly one via
+  **Services → Proxy Switch**.
+- The overlay is copy-on-write: a clean first boot writes generated configs,
+  host keys and first-run package data, so expect roughly **1–3 MiB used**, not
+  zero. Overlay usage and the OpenClash keep-list edge case are covered in
+  [Sysupgrade and overlay](#sysupgrade-and-overlay).
+
+## Wi-Fi, width and throughput
+
+### Measured result
+
+With **HE160** and a 2x2 Wi-Fi 6 client: 2401.9 Mbit/s link rate and
+**~940 Mbit/s (~113 MiB/s)** to a wired peer, saturating the 1 GbE port.
+HE80 tops out lower (the exact number depends on the client); it is the
+fallback, not the default.
+
+### Why stock lede starts at 80 MHz
+
+- `mac80211_get_band_width()` hardcodes 80 for every VHT/HE radio, so a clean
+  flash generates `channel 36`, `htmode HE80`.
+- LuCI only offers 160 MHz when the channel is fixed to 1..100; a width list of
+  `[20, 40, 80]` means the channel is `auto` or > 100, not that the radio
+  lacks 160 MHz support.
+- A wide channel must form a valid block: channels 1–100 can carry a 160 MHz
+  block (36–64 is non-DFS under lede's patched US/CN regdb). 149–161 can do
+  80 MHz, and **165 is 20 MHz only** — netifd computes an invalid centre for
+  it and hostapd fails with “Could not set channel for kernel driver”.
+- `channel auto` is also unsafe: ACS does not consider width and may pick a
+  DFS channel (60 s CAC).
+
+### How the image fixes it
+
+The migration is split in two, because uci-defaults run too early:
+
+1. `files/etc/uci-defaults/99-wifi-width` only seeds a marker:
+   `/etc/wifi-width-seed` for a clean flash/factory reset, or
+   `/etc/wifi-width-repair` for a carried-over config with `auto`/165 or a
+   width below 80 MHz. A deliberate 80 MHz channel (e.g. 149) is left alone.
+2. `/etc/init.d/wifi-width-apply` (START=21, after network) runs
+   `wifi-width-fix --apply`, reloads the radios and **verifies the live AP
+   width** with `iw dev <if> info`. If 160 MHz did not come up it restores the
+   previous config and reloads; after a second failure it gives up and keeps
+   the old width. Logs: `logread | grep wifi-width`,
+   `/tmp/wifi-width-apply.log`.
+
+The tool (`/usr/sbin/wifi-width-fix`) never lowers a working setting. On 5 GHz
+it raises the width to `HE160`/`VHT160` when the current channel can carry a
+160 MHz block, repairs `auto`/165/disabled channels by pinning the first
+driver-reported usable channel, and falls back to `HE80` on channels that
+cannot do 160. It also sets `acs_exclude_dfs 1`. On 2.4 GHz it raises 20 MHz to
+`HE40` and adds `noscan 1`.
+
+```sh
+wifi-width-fix            # dry run: print what would change
+wifi-width-fix --apply    # apply, backup in /tmp/wireless.pre-wifi-width-fix
+```
+
+In LuCI: Network → Wireless → 5 GHz → Edit → Country, fixed **Channel 36**
+(or any 1..100) and **Width 160 MHz**, then Save & Apply from a wired client
+(a Wi-Fi apply can roll back after 90 s).
+
+### 80 MHz fallback
+
+If a client or region misbehaves at 160 MHz, pin 80 MHz and keep everything
+else:
+
+```sh
+uci set wireless.radio1.channel='36'      # or 149/153/157/161
+uci set wireless.radio1.htmode='HE80'     # VHT80 only without 802.11ax
+uci set wireless.radio1.acs_exclude_dfs='1'
+uci commit wireless && wifi reload
+```
+
+`HE160` vs `VHT160`: HE is Wi-Fi 6, VHT is Wi-Fi 5. The PHY rate on a 160 MHz
+channel can be the same, but HE adds OFDMA/MU-MIMO/BSS colouring and keeps
+Wi-Fi 5 clients working. `VHT160` is only a diagnostic fallback here.
+
+### 2.4 GHz
+
+`HE40` + `noscan 1` forces 40 MHz; without `noscan`, hostapd drops to 20 MHz
+when it sees a neighbouring 40 MHz BSS. For a crowded neighbourhood set
+`htmode HE20` and remove `noscan`, or keep 40 MHz opportunistic by removing
+only `noscan`.
+
+### WED / offload
+
+WED (Wireless Ethernet Dispatch) is the bridged-traffic counterpart of flow
+offloading: the Wi-Fi MAC can hand frames to the Ethernet/PPE engine via DMA,
+bypassing the CPU — and, like flow offloading, netfilter. That breaks the
+proxy path, so it is off. Kernel WED support is compiled in
+(`CONFIG_NET_MEDIATEK_SOC_WED=y`), but `bridger` is not installed and
+`mt7915e wed_enable` is unset. It is not needed for the 940 Mbit/s result
+above. `flow_offloading` stays off and `packet_steering` stays on.
+
+## TCP congestion control
+
+BBR is enabled for the router's own TCP stack (`CONFIG_PACKAGE_kmod-tcp-bbr`
+installs `net.ipv4.tcp_congestion_control=bbr`) and `fq` is the default qdisc
+(`CONFIG_PACKAGE_kmod-sched` + `files/etc/sysctl.d/13-tcp-fq.conf`). It only
+affects connections the router terminates (proxy upstream legs, downloads,
+DNS-over-TCP); forwarded NAT traffic and Wi-Fi airtime are unchanged.
+`99-router-defaults` also sets `firewall.@defaults[0].tcpcca='bbr'` because
+lede's firewall4 patch would otherwise reset it to cubic on every boot. Check:
+
+```sh
+sysctl net.ipv4.tcp_congestion_control   # bbr
+sysctl net.core.default_qdisc            # fq
+```
+
+To go back to CUBIC: set `tcpcca` to `cubic` in Network → Firewall → General
+(or remove the kpackage from `configs/ax6000.seed`) and rebuild.
+
+## Proxy
+
+Both stacks are installed; **one at a time** via **Services → Proxy Switch**
+(Off / OpenClash / Xray). The switch helper stops both cores, waits, recreates
+the dnsmasq/firewall state and starts the selected one; it runs detached from
+LuCI and the page shows live state. Do not use the per-app Enable toggles as
+the master control.
+
+- **OpenClash / mihomo:** the core is baked read-only at
+  `/etc/openclash/core/clash_meta` together with geodata and default providers.
+  `small_flash_memory` must stay `0` (`99-router-defaults`), otherwise the init
+  script moves the core/geodata to `/tmp` on every start and it disappears
+  after a reboot. Do not use the in-app core upload/update buttons — the
+  overlay cannot hold an extracted core; pin a new version and rebuild.
+- **ssr-plus / Xray:** VLESS/REALITY is configured in the ssr-plus pages; only
+  the `xray-core` binary is installed (no other engines). Two easy mistakes:
+  select the node as **Global Server**, and keep its type `v2ray` (the importer
+  writes `type 'v2ray'` + `v2ray_protocol`). Otherwise the panel stays at
+  `NOT RUNNING` with no obvious error. If the generated config is empty,
+  `rpcd`/`ubus` is the usual cause.
+
+### Pin a new mihomo version
+
+Edit `.github/workflows/openwrt-build.yml`:
+
+```yaml
+env:
+  MIHOMO_VERSION: v1.19.34
+  MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
+```
+
+Then run the workflow. It downloads
+`mihomo-linux-arm64-<version>.gz`, checks the SHA, verifies the ELF
+architecture, bakes the core uncompressed and records the version in
+`sources.lock`. Use a stable tag (no `Prerelease-Alpha`).
+
+## Sysupgrade and overlay
+
+With **Keep settings**:
+
+- Preserved: all of `/etc/config/` (base-files directory conffile), so network,
+  wireless, DHCP, firewall and proxy nodes survive; `/etc/shadow`,
+  `/etc/passwd`, `/etc/group` and `/etc/dropbear/` keep the root password and
+  SSH keys; `files/etc/sysupgrade.conf` adds the OpenClash `config/` (subscriptions),
+  `custom/` and `overwrite/` data.
+- Not preserved (recreated by the new image): the baked core/geodata,
+  `/etc/uci-defaults/`, and `/etc/ssrplus/` (its list files are not edited
+  here; Xray nodes live in `/etc/config/shadowsocksr`).
+- The proxy mode is reset to Off by design.
+
+Overlay notes:
+
+- Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
+  first-run package data).
+- OpenClash's own writable data (subscriptions, downloaded geodata, cache)
+  lives under `/etc/openclash/` by design and does count toward the overlay.
+- OpenClash's first-boot script writes `/lib/upgrade/keep.d/luci-app-openclash`
+  with the **whole** `/etc/openclash/` directory. On an older image a
+  keep-settings upgrade would therefore back up and restore the 55 MiB core +
+  geodata: a ~25–30 MiB archive whose extracted 65 MiB tree fills most of the
+  ~48 MiB overlay (UBIFS compresses it, but it still wastes the volume and can
+  fail if compression goes badly).
+  `files/etc/uci-defaults/zzz-openclash-keep` overrides that file with only
+  `config/`, `custom/` and `overwrite/`, and `99-router-defaults` removes a
+  stray `/sysupgrade.tgz` (the keep-settings archive) if an interrupted boot
+  left one behind.
+
+Inspect the overlay:
+
+```sh
+df -h /overlay
+du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
+```
+
+## Maintenance
+
+- **Update firmware:** run the workflow again. It follows lede master and feed
+  heads and creates a release if the build passes.
+- **If master is broken:** find the last green lede commit and rerun with
+  `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
+  revisions from the last good release's `sources.lock`.
+- **Bump mihomo:** see [Pin a new mihomo version](#pin-a-new-mihomo-version).
+- **Bump Xray:** it comes from the helloworld `dev` feed; pin a feed revision
+  in `configs/feeds.conf` if needed.
+- **Change packages or kernel options:** edit `configs/ax6000.seed`; the
+  verifiers fail on missing/forbidden symbols.
+- **Known-good rollback:** keep the last release image and its `sources.lock`.
+- **Host-tools race:** lede's `tools/Makefile` doesn't declare that the
+  CMake-based `dwarves` host tool depends on `cmake`, so a clean parallel build
+  can intermittently fail with `CMake Error: Could not find CMAKE_ROOT`. The
+  workflow runs `scripts/patch-lede-tools.sh` to add the missing dependency;
+  it is idempotent and skips if upstream fixes it. This is an upstream bug, not
+  an image-config problem.
+
+## Troubleshooting
+
+- **Proxy says `NOT RUNNING`:** check the app's own log; for ssr-plus make sure
+  the node is the Global Server and its type is `v2ray`; if its generated
+  config is 0 bytes, restart `rpcd`.
+- **5 GHz stays at 80/20 MHz:** `logread | grep wifi-width`; check
+  `iw reg get` and `iw phy`; the channel must be a fixed 1..100 for 160 MHz.
+- **A Wi-Fi width change rolls back:** apply from a wired client; LuCI's
+  checked apply has a 90 s rollback window.
+- **BBR not active:** `sysctl net.ipv4.tcp_congestion_control`; the firewall
+  `tcpcca` option must be `bbr` too.
+- **Build fails:** read `build.log`; the parsers and patch scripts print the
+  file/line they expected. `sysupgrade -T` rejection means a profile mismatch.
+
+## Local build
+
+The GitHub workflow is the authoritative recipe. A rough manual build uses the
+same repo files: clone lede, run `scripts/patch-default-settings.sh` and
+`scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
+feeds, bake the mihomo core the same way the workflow does, then
+`make defconfig`, `make download`, `make -j$(nproc)` and
+`scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
+listed in the workflow's “Install build dependencies” step. On a small VM use
+fewer jobs to avoid OOM during Go/Ruby builds.
+
+## Sources
+
+coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
+fw876/helloworld, vernesong/OpenClash, MetaCubeX/mihomo, openwrt/mt76.

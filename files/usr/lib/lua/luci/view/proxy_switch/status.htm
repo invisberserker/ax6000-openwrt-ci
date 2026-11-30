@@ -1,0 +1,78 @@
+<fieldset class="cbi-section">
+	<legend><%:Live proxy state%></legend>
+	<p id="proxy_switch_state"><em><%:Collecting data...%></em></p>
+	<p id="proxy_switch_busy" style="margin-top:.2em"></p>
+	<p id="proxy_switch_hint" style="margin-top:.2em;display:none"></p>
+	<details style="margin-top:.5em">
+		<summary><%:Show the last switch log lines%></summary>
+		<pre id="proxy_switch_log" style="white-space:pre-wrap;max-height:18em;overflow:auto;font-size:90%;margin-top:.4em"></pre>
+	</details>
+</fieldset>
+<script type="text/javascript">//<![CDATA[
+(function() {
+	var base = '<%=url("admin", "services", "proxy_switch", "status")%>';
+	var stateEl = document.getElementById('proxy_switch_state');
+	var busyEl  = document.getElementById('proxy_switch_busy');
+	var hintEl  = document.getElementById('proxy_switch_hint');
+	var logEl   = document.getElementById('proxy_switch_log');
+	var names   = {
+		off:      '<%:Off (direct internet)%>',
+		openclash:'<%:OpenClash (mihomo)%>',
+		xray:     '<%:Xray (ssr-plus)%>'
+	};
+
+	function render(d) {
+		var label = names[d.mode] || d.mode;
+		var txt, color;
+
+		if (d.mode === 'off') {
+			txt = '<%:Mode%>: ' + label;
+			color = d.clash || d.xray ? '#b06000' : '#1a7a1a';
+			if (d.clash || d.xray)
+				txt += ' &mdash; <%:a proxy core is still running%>';
+		} else {
+			txt = '<%:Mode%>: ' + label + ' &mdash; ' +
+				(d.running ? '<%:RUNNING%>' : '<%:NOT RUNNING%>');
+			color = d.running ? '#1a7a1a' : '#b00000';
+		}
+		stateEl.innerHTML = '<b style="color:' + color + '">' + txt + '</b>';
+
+		if (d.busy) {
+			busyEl.innerHTML = '<em><%:A switch is in progress, this can take up to a minute...%></em>';
+		} else if (d.rc !== undefined && d.rc !== '0' && d.mode !== 'off') {
+			busyEl.innerHTML = '<em style="color:#b00000"><%:The last switch reported an error (rc%> = ' + d.rc + ').</em>';
+		} else {
+			busyEl.innerHTML = '';
+		}
+
+		if (!d.busy && d.mode !== 'off' && !d.running) {
+			hintEl.style.display = '';
+			if (d.mode === 'xray')
+				hintEl.innerHTML = '<a href="<%=url("admin", "services", "shadowsocksr", "log")%>"><%:Open the ssr-plus log to see why Xray did not start%></a>';
+			else
+				hintEl.innerHTML = '<%:Open OpenClash -> Overview -> Start Log to see why the core did not start%>';
+		} else {
+			hintEl.style.display = 'none';
+		}
+
+		if (d.log)
+			logEl.textContent = d.log;
+	}
+
+	function poll() {
+		var xhr = new XMLHttpRequest();
+		xhr.open('GET', base + '?t=' + Date.now(), true);
+		xhr.onreadystatechange = function() {
+			if (xhr.readyState !== 4)
+				return;
+			if (xhr.status === 200) {
+				try { render(JSON.parse(xhr.responseText)); } catch (e) {}
+			}
+			window.setTimeout(poll, 3000);
+		};
+		xhr.send();
+	}
+
+	poll();
+})();
+//]]></script>

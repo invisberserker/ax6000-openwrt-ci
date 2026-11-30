@@ -1,0 +1,312 @@
+#!/bin/sh
+# wifi-width-fix - raise the radios to widths this hardware can sustain.
+#
+# The lede generator hardcodes 5 GHz to HE80 and 2.4 GHz to HE20, so a clean
+# flash leaves performance unused. 160 MHz needs a fixed channel in 1..100;
+# 149-161 can do 80 MHz and channel 165 is 20 MHz-only. 'auto' lets ACS pick a
+# width it cannot honour (hostapd fails, LuCI rolls the change back).
+#
+# The tool never lowers a working setting and never writes a channel the driver
+# does not report. 5 GHz: HE160/VHT160 when the channel can carry a 160 MHz
+# block; repair auto/165/disabled by pinning the first usable 160-capable
+# channel; otherwise fall back to HE80 (e.g. on a deliberate 149). 2.4 GHz:
+# HE40 + noscan to force 40 MHz. acs_exclude_dfs=1 is a safety net.
+#
+# It runs from /etc/init.d/wifi-width-apply after network/wifi is up; the
+# uci-defaults only seed markers because radios and regdb are not ready yet.
+#
+# Usage: wifi-width-fix [--apply]   (--apply commits, backup in /tmp)
+IW="${IW:-iw}"
+UCI="${UCI:-uci}"
+CFG="${CFG:-/etc/config/wireless}"
+FUNCTIONS="${FUNCTIONS:-/lib/functions.sh}"
+LOG=/tmp/wifi-width-fix.log
+APPLY=0
+[ "${1:-}" = "--apply" ] && APPLY=1
+
+log() {
+	logger -t wifi-width-fix "$*" 2>/dev/null
+	echo "wifi-width-fix: $*" >&2
+	echo "$(date '+%F %T') $*" >>"$LOG"
+}
+
+width_of() {
+	case "$1" in
+		*320) echo 320 ;;
+		*160) echo 160 ;;
+		*80) echo 80 ;;
+		*40) echo 40 ;;
+		*20) echo 20 ;;
+		*) echo 0 ;;
+	esac
+}
+
+# Parse `iw phy` into "<channel> <usable> <w80> <w160>" rows. iw prints width
+# tokens per channel ("20MHz HT40+ VHT80 VHT160" or the HE equivalents);
+# "(disabled)"/no-IR channels are unusable.
+chan_db() {
+	$IW phy 2>/dev/null | awk '
+	function flush() {
+		if (cur != "")
+			printf "%s %d %d %d\n", cur, usable, w80, w160
+		cur = ""
+	}
+	$1 == "*" && $3 == "MHz" {
+		flush()
+		cur = $4
+		sub(/^\[/, "", cur)
+		sub(/\]$/, "", cur)
+		usable = 1
+		w80 = 0
+		w160 = 0
+		if ($0 ~ /\(disabled\)/)
+			usable = 0
+		next
+	}
+	cur == "" { next }
+	/No IR/ || /Passive scan/ || /Radar detection/ { usable = 0 }
+	/Channel widths:/ {
+		w80 = ($0 ~ /(VHT80|HE80|EHT80)/) ? 1 : 0
+		w160 = ($0 ~ /(VHT160|HE160|EHT160)/) ? 1 : 0
+		flush()
+	}
+	END { flush() }'
+}
+
+chan_row() {
+	printf '%s\n' "$CHAN_DB" | awk -v c="$1" '$1 == c { print; exit }'
+}
+
+chan_usable80() {
+	chan_row "$1" | awk '{ exit !($2 + 0 == 1 && $3 + 0 == 1) }'
+}
+
+chan_usable160() {
+	chan_row "$1" | awk '{ exit !($2 + 0 == 1 && $4 + 0 == 1) }'
+}
+
+# True when the driver advertises 160 MHz at PHY level. Fallback for early
+# boot or kernels that do not expose per-channel "Channel widths:" lines.
+phy_supports_160() {
+	$IW phy 2>/dev/null | grep -q 'Supported Channel Width: 160 MHz'
+}
+
+# 160 MHz is only possible on a fixed channel in 1..100.
+chan_1_100() {
+	case "$1" in
+		''|0|auto) return 1 ;;
+	esac
+	[ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 100 ] 2>/dev/null
+}
+
+# First 160 MHz-capable channel: non-DFS primary (36..48) first, then the
+# 100..144 block, then the DFS primaries of the low block.
+pick_channel160() {
+	local ch
+	for ch in 36 40 44 48 100 104 108 112 116 120 124 128 132 136 140 144 52 56 60 64; do
+		chan_usable160 "$ch" && { echo "$ch"; return 0; }
+	done
+	return 1
+}
+
+# Non-DFS 80 MHz-capable channels first (UNII-1, then UNII-3), then the rest.
+pick_channel() {
+	local ch
+	for ch in 36 40 44 48 149 153 157 161 52 56 60 64 100 104 108 112 116 120 124 128 132 136 140 144; do
+		chan_usable80 "$ch" && { echo "$ch"; return 0; }
+	done
+	return 1
+}
+
+# Echo the 5 GHz htmode for the requested width (80 or 160), preferring HE
+# (802.11ac/ax: HE when the driver and hostapd support 802.11ax, VHT otherwise).
+detect_htmode() {
+	local width="$1"
+	local he=0
+	case "$HTMODE_NOW" in
+		EHT*|HE*) he=1 ;;
+	esac
+	if [ "$he" = 0 ] && $IW phy 2>/dev/null | grep -q 'HE Iftypes'; then
+		he=1
+	fi
+	if [ "$he" = 1 ]; then
+		echo "HE${width}"
+	else
+		echo "VHT${width}"
+	fi
+}
+
+detect_htmode_2g() {
+	case "$1" in
+		HE*) echo "HE40"; return 0 ;;
+		HT*|VHT*) echo "HT40"; return 0 ;;
+	esac
+	if $IW phy 2>/dev/null | grep -q 'HE Iftypes'; then
+		echo "HE40"
+	elif $IW phy 2>/dev/null | grep -q 'VHT Capabilities'; then
+		echo "HT40"
+	else
+		return 1
+	fi
+}
+
+# 2.4 GHz channels that cannot carry a 40 MHz block (band edges / regdb).
+chan2g_40ok() {
+	case "$1" in
+		''|0|auto) return 0 ;;
+		1|2|3|4|5|6|7|8|9|10|11) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# Make sure the config exists: the hotplug generator normally ran already
+# (kmodloader during S10boot), but this script is also usable by hand.
+[ -s "$CFG" ] || { [ -x /sbin/wifi ] && /sbin/wifi config 2>/dev/null; }
+[ -s "$CFG" ] || { log "no $CFG; nothing to do"; exit 0; }
+
+CHAN_DB="$(chan_db)"
+
+if ! printf '%s\n' "$CHAN_DB" | grep -q ' 1 '; then
+	log "driver reports no usable 5 GHz channel right now; nothing changed"
+	exit 0
+fi
+
+TARGET_CH="$(pick_channel)"
+TARGET_CH160="$(pick_channel160)"
+# Very early boot / odd iw output: fall back to the PHY capability plus the
+# fixed 1..100 rule instead of silently leaving 80 MHz in place.
+if [ -z "$TARGET_CH160" ] && phy_supports_160; then
+	TARGET_CH160=36
+fi
+[ -n "$TARGET_CH" ] || TARGET_CH=36
+
+. "$FUNCTIONS"
+config_load wireless
+
+CHANGED=0
+patch_radio() {
+	local s="$1"
+	local band hwmode channel htmode row
+	local is5g=0 is2g=0 newch newht w cand target
+
+	config_get band "$s" band
+	config_get hwmode "$s" hwmode
+	config_get channel "$s" channel
+	config_get htmode "$s" htmode
+
+	[ "$band" = "5g" ] && is5g=1
+	[ "$band" = "2g" ] && is2g=1
+	case "$hwmode" in
+		*a*) is5g=1 ;;
+		*g*) is2g=1 ;;
+	esac
+	case "$channel" in
+		''|0|auto) ;;
+		*) [ "$channel" -gt 14 ] 2>/dev/null && { is5g=1; is2g=0; } ;;
+	esac
+	[ "$is5g" = "1" ] || [ "$is2g" = "1" ] || return 0
+
+	if [ "$is2g" = "1" ] && [ "$is5g" = "0" ]; then
+		# 2.4 GHz: widen to 40 MHz and force it (see the header comment).
+		w="$(width_of "$htmode")"
+		newht="$htmode"
+		if [ "$w" -lt 40 ]; then
+			if ! chan2g_40ok "$channel"; then
+				log "wireless.$s: 2.4 GHz channel ${channel} cannot carry 40 MHz; keeping ${htmode:-unset}"
+				return 0
+			fi
+			cand="$(detect_htmode_2g "$htmode")"
+			[ -n "$cand" ] && newht="$cand"
+		fi
+		if [ "$newht" = "$htmode" ] &&
+		   [ "$($UCI -q get "wireless.${s}.noscan" 2>/dev/null)" = "1" ]; then
+			log "wireless.$s: already ${htmode:-unset} on channel ${channel:-unset}, nothing to do"
+			return 0
+		fi
+		if [ "$APPLY" = "1" ]; then
+			[ -f /etc/config/wireless ] && [ ! -f /tmp/wireless.pre-wifi-width-fix ] &&
+				cp -f /etc/config/wireless /tmp/wireless.pre-wifi-width-fix
+			[ "$newht" != "$htmode" ] && $UCI -q set "wireless.${s}.htmode=${newht}"
+			$UCI -q set "wireless.${s}.noscan=1"
+			CHANGED=1
+			log "wireless.$s: 2.4 GHz htmode ${htmode:-unset} -> ${newht:-unset}, noscan=1 (force 40 MHz)"
+		else
+			log "wireless.$s: would set 2.4 GHz htmode ${htmode:-unset} -> ${newht:-unset}, noscan=1"
+		fi
+		return 0
+	fi
+
+	newch="$channel"
+	target=""
+	case "$channel" in
+		''|0|auto)
+			if [ -n "$TARGET_CH160" ]; then
+				newch="$TARGET_CH160"; target=160
+			elif [ -n "$TARGET_CH" ]; then
+				newch="$TARGET_CH"; target=80
+			else
+				log "wireless.$s: channel is '$channel' but no usable 5 GHz channel was found; keeping it"
+			fi
+			;;
+		*)
+			row="$(chan_row "$channel")"
+			if [ -z "$row" ]; then
+				# no per-channel width information (early boot / old kernel):
+				# trust the PHY capability instead of giving up
+				if chan_1_100 "$channel" && phy_supports_160; then
+					target=160
+				else
+					target=80
+				fi
+			elif chan_usable160 "$channel" ||
+			     { chan_1_100 "$channel" && phy_supports_160; }; then
+				target=160
+			elif chan_usable80 "$channel"; then
+				# working 80 MHz channel (e.g. 149) that cannot carry 160:
+				# keep it rather than moving the user to another channel
+				target=80
+			elif [ -n "$TARGET_CH160" ]; then
+				newch="$TARGET_CH160"; target=160
+			elif [ -n "$TARGET_CH" ]; then
+				newch="$TARGET_CH"; target=80
+			else
+				log "wireless.$s: channel $channel cannot do 80 MHz and no alternative was found; keeping it"
+			fi
+			;;
+	esac
+
+	newht="$htmode"
+	w="$(width_of "$htmode")"
+	HTMODE_NOW="$htmode"
+	if [ -n "$target" ] && [ "$w" -lt "$target" ]; then
+		cand="$(detect_htmode "$target")"
+		[ -n "$cand" ] && newht="$cand"
+	fi
+
+	if [ "$newch" = "$channel" ] && [ "$newht" = "$htmode" ] &&
+	   [ "$($UCI -q get "wireless.${s}.acs_exclude_dfs" 2>/dev/null)" = "1" ]; then
+		log "wireless.$s: already ${htmode:-unset} on channel ${channel:-unset}, nothing to do"
+		return 0
+	fi
+
+	if [ "$APPLY" = "1" ]; then
+		[ -f "$CFG" ] && [ ! -f /tmp/wireless.pre-wifi-width-fix ] &&
+			cp -f "$CFG" /tmp/wireless.pre-wifi-width-fix
+		[ "$newch" != "$channel" ] && $UCI -q set "wireless.${s}.channel=${newch}"
+		[ "$newht" != "$htmode" ] && $UCI -q set "wireless.${s}.htmode=${newht}"
+		$UCI -q set "wireless.${s}.acs_exclude_dfs=1"
+		CHANGED=1
+		log "wireless.$s: channel ${channel:-unset} -> ${newch:-unset}, htmode ${htmode:-unset} -> ${newht:-unset}, acs_exclude_dfs=1"
+	else
+		log "wireless.$s: would set channel ${channel:-unset} -> ${newch:-unset}, htmode ${htmode:-unset} -> ${newht:-unset}, acs_exclude_dfs=1"
+	fi
+}
+
+config_foreach patch_radio wifi-device
+
+if [ "$APPLY" = "1" ] && [ "$CHANGED" = "1" ]; then
+	$UCI -q commit wireless
+	log "committed; previous config saved as /tmp/wireless.pre-wifi-width-fix"
+fi
+
+exit 0

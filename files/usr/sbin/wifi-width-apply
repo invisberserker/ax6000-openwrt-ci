@@ -1,0 +1,148 @@
+#!/bin/sh
+# wifi-width-apply - apply the pending width migration, verify it, revert on
+# failure.
+#
+# Runs from /etc/init.d/wifi-width-apply (START=21, after network) because
+# uci-defaults cannot read a reliable `iw phy` state. Markers:
+#   /etc/wifi-width-seed    clean flash/factory reset: 5 GHz 160 MHz,
+#                           2.4 GHz 40 MHz once the radios are up
+#   /etc/wifi-width-repair  carried config with a broken/narrow 5 GHz setting
+#
+# Applies wifi-width-fix, reloads the radios, checks the live AP width
+# (`iw dev <if> info`) and restores the previous config if the wide channel did
+# not come up (one retry, then keeps the old width). Logs: logread and
+# /tmp/wifi-width-apply.log. Paths are overridable for testing.
+set -u
+
+CFG="${CFG:-/etc/config/wireless}"
+UCI="${UCI:-uci}"
+IW="${IW:-iw}"
+WIFI="${WIFI:-/sbin/wifi}"
+TOOL="${TOOL:-/usr/sbin/wifi-width-fix}"
+MARK_SEED="${MARK_SEED:-/etc/wifi-width-seed}"
+MARK_REPAIR="${MARK_REPAIR:-/etc/wifi-width-repair}"
+ATTEMPTS="${ATTEMPTS:-/etc/wifi-width-attempts}"
+BACKUP="${BACKUP:-/tmp/wireless.pre-wifi-width-apply}"
+LOGFILE="${LOGFILE:-/tmp/wifi-width-apply.log}"
+WAIT="${WAIT:-30}"
+SLEEP="${SLEEP:-1}"
+
+log() {
+	logger -t wifi-width-apply "$*" 2>/dev/null
+	echo "$(date '+%F %T') $*" >>"$LOGFILE"
+}
+
+ap_iface() {
+	$IW dev 2>/dev/null | awk '/^[[:space:]]*Interface /{ iface = $2 } /type AP/{ print iface; exit }'
+}
+
+ap_width() {
+	$IW dev "$1" info 2>/dev/null | sed -n 's/.*width: \([0-9][0-9]*\) MHz.*/\1/p' | head -1
+}
+
+wait_ap() {
+	local i=0
+	while [ "$i" -lt "$WAIT" ]; do
+		[ -n "$(ap_iface)" ] && return 0
+		i=$((i + 1))
+		sleep "$SLEEP"
+	done
+	return 1
+}
+
+expected_5g_width() {
+	local sec band hw ht w max=0
+	for sec in $($UCI show wireless 2>/dev/null |
+		sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		band="$($UCI -q get "wireless.$sec.band")"
+		hw="$($UCI -q get "wireless.$sec.hwmode")"
+		case "$band$hw" in
+		*5g*|*a*) ;;
+		*) continue ;;
+		esac
+		ht="$($UCI -q get "wireless.$sec.htmode")"
+		case "$ht" in
+		*160*) w=160 ;;
+		*80*) w=80 ;;
+		*40*) w=40 ;;
+		*20*) w=20 ;;
+		*) w=0 ;;
+		esac
+		[ "$w" -gt "$max" ] && max="$w"
+	done
+	echo "$max"
+}
+
+# Nothing to do?
+[ -f "$MARK_SEED" ] || [ -f "$MARK_REPAIR" ] || exit 0
+
+[ -s "$CFG" ] || {
+	log "no $CFG; dropping markers"
+	rm -f "$MARK_SEED" "$MARK_REPAIR" "$ATTEMPTS"
+	exit 0
+}
+
+if ! wait_ap; then
+	log "no AP interface after ${WAIT}s; will retry on next boot"
+	exit 1
+fi
+
+cp -f "$CFG" "$BACKUP" 2>/dev/null
+before="$(sha256sum "$CFG" 2>/dev/null | cut -d' ' -f1)"
+
+"$TOOL" --apply >/dev/null 2>&1
+
+after="$(sha256sum "$CFG" 2>/dev/null | cut -d' ' -f1)"
+if [ "$before" = "$after" ]; then
+	log "wireless config already at the target width; nothing to change"
+	rm -f "$MARK_SEED" "$MARK_REPAIR" "$ATTEMPTS"
+	exit 0
+fi
+
+expected="$(expected_5g_width)"
+[ "$expected" -gt 0 ] || expected=1
+
+$WIFI reload >/dev/null 2>&1
+
+i=0
+ok=0
+iface=""
+while [ "$i" -lt "$WAIT" ]; do
+	iface="$(ap_iface)"
+	if [ -n "$iface" ]; then
+		w="$(ap_width "$iface")"
+		if [ -n "$w" ] && [ "$w" -ge "$expected" ]; then
+			ok=1
+			break
+		fi
+	fi
+	i=$((i + 1))
+	sleep "$SLEEP"
+done
+
+if [ "$ok" = 1 ]; then
+	log "applied and verified: ${expected} MHz AP on ${iface}; markers cleared"
+	rm -f "$MARK_SEED" "$MARK_REPAIR" "$ATTEMPTS"
+	exit 0
+fi
+
+# The wide channel did not come up - restore the previous working config.
+log "verification failed (wanted ${expected} MHz, got ${w:-none} MHz on ${iface:-no AP}); reverting"
+cp -f "$BACKUP" "$CFG" 2>/dev/null
+$WIFI reload >/dev/null 2>&1
+
+attempt=0
+[ -f "$ATTEMPTS" ] && attempt="$(cat "$ATTEMPTS" 2>/dev/null)"
+case "$attempt" in
+''|*[!0-9]*) attempt=0 ;;
+esac
+attempt=$((attempt + 1))
+echo "$attempt" >"$ATTEMPTS"
+
+if [ "$attempt" -ge 2 ]; then
+	log "keeping the previous width after ${attempt} failed attempts; markers cleared"
+	rm -f "$MARK_SEED" "$MARK_REPAIR" "$ATTEMPTS"
+else
+	log "restored the previous config; will retry on next boot (attempt ${attempt})"
+fi
+exit 1

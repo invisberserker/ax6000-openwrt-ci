@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# Apply the one-shot Wi-Fi width migration after network/wifi is up.
+# START=21 runs after /etc/init.d/network (START=20), when the radios and the
+# regulatory domain are ready; uci-defaults only seed the markers.
+
+START=21
+STOP=89
+
+start() {
+	[ -x /usr/sbin/wifi-width-apply ] || return 0
+	/usr/sbin/wifi-width-apply
+}
