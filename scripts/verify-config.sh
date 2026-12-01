@@ -83,6 +83,11 @@ require PACKAGE_kmod-nft-socket
 # Software/hardware flow offload (fastpath toggled by the proxy switch).
 require PACKAGE_kmod-nft-offload
 require PACKAGE_kmod-nf-flow
+# Bridged LAN (Wi-Fi <-> wired) offload to PPE/WED.
+require PACKAGE_bridger
+require PACKAGE_kmod-sched-flower
+require PACKAGE_kmod-sched-bpf
+require PACKAGE_kmod-sched-act-vlan
 
 # Hidden runtime glue: rpcd provides the ubus "uci" object that
 # luci.model.uci uses in LuCI 25.12 (ssr-plus' gen_config.lua depends on it),

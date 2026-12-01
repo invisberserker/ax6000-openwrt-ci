@@ -4,10 +4,11 @@
 #   proxy-switch openclash|xray|off
 #
 # Stops both cores, waits for them to exit, rebuilds dnsmasq/firewall state and
-# starts the selected proxy. It also enables/disables the flow-offload fastpath
-# to match the mode (WED itself stays attached; see /etc/modules.conf). LuCI
-# must never wait for it, so it always runs in the background; state goes to
-# /tmp/proxy-switch.log and /tmp/proxy-switch.state.
+# starts the selected proxy. It also enables/disables the routed flow-offload
+# fastpath to match the mode. Bridger (bridge offload) and WED are deliberately
+# left alone: they only see bridged LAN<->LAN flows, never the routed traffic
+# the proxies intercept. LuCI must never wait for it, so it always runs in the
+# background; state goes to /tmp/proxy-switch.log and /tmp/proxy-switch.state.
 set -u
 
 # If some caller ever runs this from a CGI/LuCI request, keep the CGI pipes

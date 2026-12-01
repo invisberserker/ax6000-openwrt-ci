@@ -15,8 +15,9 @@ Two proxy stacks are baked in, but **neither starts until you pick one**:
 - **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
-`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, Argon theme and
-zh-cn LuCI. The Proxy Switch page and its helper are in `files/`.
+`bridger` (LAN bridge offload), `wpad-basic-mbedtls`, PPPoE, htpdate (no RTC),
+zram-swap, Argon theme and zh-cn LuCI. The Proxy Switch page and its helper
+are in `files/`.
 
 ## Design decisions
 
@@ -28,7 +29,8 @@ accident:
 | 5 GHz defaults to **HE160** (verified by the first-boot migration) | The radio is 160 MHz-capable; 160 MHz lets a 2x2 client saturate the 1 GbE ports. Stock lede always generates HE80 and LuCI only offers 160 on a fixed 1..100 channel. |
 | 2.4 GHz defaults to **HE40 + `noscan`** | The generator hardcodes 20 MHz; the 4x4 radio can do 40 MHz. `noscan` forces it (hostapd otherwise drops to 20 MHz). |
 | Width migration runs **after network/wifi is up**, then verifies the live AP width | At uci-defaults time the radio and regdb are not up, so `iw phy` shows no usable 5 GHz channel. Applying early silently leaves 80 MHz. The service reverts and retries once on failure, so 5 GHz can never be lost. |
-| **Flow offload + PPE hardware offload + WED on by default; fastpath owned by Proxy Switch** | The fastpath bypasses netfilter, so it runs only while no proxy is active. Proxy Switch disables it (restarting the firewall, which flushes flows) before starting a proxy and re-enables it for Off. WED stays attached but only forwards offloaded flows, so it idles while the fastpath is off. |
+| **Flow offload + PPE hardware offload + WED on by default; fastpath owned by Proxy Switch** | The routed fastpath bypasses netfilter, so it runs only while no proxy is active. Proxy Switch disables it (restarting the firewall, which flushes flows) before starting a proxy and re-enables it for Off. WED stays attached but only forwards offloaded flows, so it idles while the routed fastpath is off. |
+| **`bridger` for bridged LAN traffic** | Without it, a 1 GbE Wi-Fi→NAS copy keeps the CPU partly busy (~30% system average on the 4x A53) because every frame is bridged in software. Bridger programs those flows into the PPE/WED via tc; it stays running in every proxy mode because proxies only intercept routed traffic, never bridged LAN↔LAN flows. |
 | **BBR + fq** enabled | Improves TCP that the router terminates itself (proxy upstream legs, downloads, DNS/TCP). Forwarded NAT traffic and Wi-Fi airtime are unaffected. |
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | Remote opkg feeds disabled, signature check restored | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
@@ -214,19 +216,30 @@ reconcile.
 WED (Wireless Ethernet Dispatch) is attached permanently via
 `/etc/modules.conf` (`options mt7915e wed_enable=Y`). It is not a separate
 netfilter bypass: it only forwards flows that were explicitly offloaded, so it
-stays out of the way whenever the fastpath flags are off.
+stays out of the way whenever the routed fastpath flags are off.
 
-`bridger` is not installed: it is only needed to offload **bridged L2**
-wireless↔wired traffic; routed WAN traffic already uses PPE+WED through the
-nft flowtable. Bridged traffic stays in software (fine at 1 GbE). Add
-`CONFIG_PACKAGE_bridger=y` and stop it while proxying if you ever want that too.
+`bridger` handles the other half: **bridged L2** flows between LAN ports, e.g.
+a wireless client copying files from a wired NAS. It programs those flows into
+the PPE/WED through tc, so the CPU stops bridging every frame. It stays
+running in **every** proxy mode, because proxies only intercept *routed*
+traffic (TPROXY/NAT prerouting) while bridger only sees frames the bridge
+forwards between two ports; the two paths do not overlap.
+
+Private/local destinations are direct in both proxy stacks: OpenClash's rules
+and ssr-plus' prerouting chain (in every mode, including Global) return for
+`0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
+`172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/4` and `240.0.0.0/4`. Even a
+manually proxied private route would be routed traffic, not bridged, so
+bridger still would not touch it.
 
 Offloaded flows do not pass netfilter, so `nlbwmon` and firewall counters
-undercount while the fastpath is on. Check the state with:
+undercount while a fastpath is on. Check the state with:
 
 ```sh
-nft list ruleset | grep -A4 flowtable    # flowtable present only when proxy is Off
+nft list ruleset | grep -A4 flowtable    # routed flowtable only when proxy is Off
 dmesg | grep -iE 'ppe|wed'
+pgrep bridger || echo 'bridger not running'
+tc -s filter show dev br-lan ingress 2>/dev/null | head
 ```
 
 ## TCP congestion control
@@ -253,8 +266,10 @@ Both stacks are installed; **one at a time** via **Services → Proxy Switch**
 (Off / OpenClash / Xray). The switch helper stops both cores, waits, recreates
 the dnsmasq/firewall state and starts the selected one; it runs detached from
 LuCI and the page shows live state. Do not use the per-app Enable toggles as
-the master control. The switch also owns the flow-offload fastpath: manual
-toggles are fine, but run the switch again afterwards to reconcile.
+the master control. The switch also owns the routed flow-offload fastpath:
+manual toggles are fine, but run the switch again afterwards to reconcile.
+Bridger and WED are not touched by the switch: they only offload bridged
+LAN↔LAN flows and are safe to run alongside either proxy.
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.
@@ -364,6 +379,9 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **Fastpath state looks wrong:** `nft list ruleset | grep -A4 flowtable`
   (should be present only with the proxy Off) and `dmesg | grep -iE 'ppe|wed'`;
   re-run Proxy Switch to reconcile.
+- **Wi-Fi→wired LAN copy still costs CPU:** `pgrep bridger` and
+  `dmesg | grep -i wed`; bridger installs offloads after the first packets of
+  a flow, so use a sustained transfer when measuring.
 - **Overlay jumped by ~28 MiB after the first proxy start:** unpatched
   OpenClash copied the baked core into the overlay (see above). Current builds
   replace that chown with a no-op. On an old flash: switch the proxy Off,

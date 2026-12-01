@@ -73,6 +73,10 @@ for p in \
 	kmod-nft-offload \
 	kmod-nf-flow \
 	mt7986-wo-firmware \
+	bridger \
+	kmod-sched-flower \
+	kmod-sched-bpf \
+	kmod-sched-act-vlan \
 	kmod-sched-core \
 	kmod-sched-bpf \
 	kmod-tcp-bbr \
