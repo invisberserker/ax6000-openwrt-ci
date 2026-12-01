@@ -63,7 +63,7 @@ Actions → **Build lede for Redmi AX6000** → **Run workflow**.
   rollback build. Feeds still come from current heads.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults,
-  OpenClash core-chown guard),
+  OpenClash core-chown guard, bridger version pin),
   bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
   revisions in `sources.lock`, and fails on missing/forbidden packages, an
   over-size image, or a mismatched sysupgrade `BOARD`.
@@ -225,6 +225,13 @@ running in **every** proxy mode, because proxies only intercept *routed*
 traffic (TPROXY/NAT prerouting) while bridger only sees frames the bridge
 forwards between two ports; the two paths do not overlap.
 
+lede still pins bridger from 2023-05-12; `scripts/patch-bridger-version.sh`
+moves it to upstream `2a2d126` (2026-09-18). That update matters on this
+device: the AX6000 LAN ports are MT7531 DSA user ports, and the old version
+can get a false "success" from the switch without installing an offload rule,
+leaving the flow on the CPU for its whole lifetime. The exact commit is
+recorded in `sources.lock`.
+
 Private/local destinations are direct in both proxy stacks: OpenClash's rules
 and ssr-plus' prerouting chain (in every mode, including Global) return for
 `0.0.0.0/8`, `10.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
@@ -379,9 +386,12 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **Fastpath state looks wrong:** `nft list ruleset | grep -A4 flowtable`
   (should be present only with the proxy Off) and `dmesg | grep -iE 'ppe|wed'`;
   re-run Proxy Switch to reconcile.
-- **Wi-Fi→wired LAN copy still costs CPU:** `pgrep bridger` and
-  `dmesg | grep -i wed`; bridger installs offloads after the first packets of
-  a flow, so use a sustained transfer when measuring.
+- **Wi-Fi→wired LAN copy still costs CPU:** `pgrep bridger` only proves the
+  daemon runs. Run it in debug mode while a transfer is active:
+  `/etc/init.d/bridger stop; /usr/sbin/bridger -d >/tmp/bridger.log 2>&1 &`,
+  then check `Add flow on ...` lines (errors, or a DSA switch "success" with no
+  rule); restart the service afterwards. The bridger commit is in
+  `sources.lock`; the current pin includes the DSA offload fix.
 - **Overlay jumped by ~28 MiB after the first proxy start:** unpatched
   OpenClash copied the baked core into the overlay (see above). Current builds
   replace that chown with a no-op. On an old flash: switch the proxy Off,
@@ -407,3 +417,5 @@ fewer jobs to avoid OOM during Go/Ruby builds.
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
 fw876/helloworld, vernesong/OpenClash, MetaCubeX/mihomo, openwrt/mt76.
+bridger is pinned to upstream `2a2d126` by `scripts/patch-bridger-version.sh`
+(recorded in `sources.lock`) instead of lede's 2023 checkout.

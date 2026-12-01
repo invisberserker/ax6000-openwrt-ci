@@ -107,6 +107,11 @@ jobs:
           chmod +x scripts/patch-default-settings.sh
           ./scripts/patch-default-settings.sh openwrt
 
+      - name: Patch bridger version
+        run: |
+          chmod +x scripts/patch-bridger-version.sh
+          ./scripts/patch-bridger-version.sh openwrt
+
       - name: Install repository overlay
         run: |
           set -euo pipefail
@@ -186,6 +191,7 @@ jobs:
                 echo "feed.$(basename "$d")=$(git -C "$d" rev-parse HEAD)"
               fi
             done
+            echo "bridger=$(sed -n 's/^PKG_SOURCE_VERSION:=//p' openwrt/package/network/services/bridger/Makefile | head -n1)"
             echo "mihomo_version=${MIHOMO_VERSION}"
             echo "mihomo_sha256=${MIHOMO_SHA256}"
             echo "config_sha256=$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
