@@ -138,6 +138,12 @@ jobs:
           [ "$ok" -eq 1 ] || { echo "feeds update failed" >&2; exit 1; }
           ./scripts/feeds install -a
 
+      - name: Patch OpenClash core chown
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/patch-openclash-init.sh
+
       - name: Bake mihomo (clash_meta) core
         working-directory: openwrt
         run: |

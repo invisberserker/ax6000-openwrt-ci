@@ -60,7 +60,8 @@ Actions → **Build lede for Redmi AX6000** → **Run workflow**.
 - The only input is `lede_ref` (default `master`); pin a full commit SHA for a
   rollback build. Feeds still come from current heads.
 - The workflow verifies the host toolchain non-interactively, applies the
-  patches in `scripts/` (lede host-tools ordering race, first-boot defaults),
+  patches in `scripts/` (lede host-tools ordering race, first-boot defaults,
+  OpenClash core-chown guard),
   bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
   revisions in `sources.lock`, and fails on missing/forbidden packages, an
   over-size image, or a mismatched sysupgrade `BOARD`.
@@ -301,8 +302,16 @@ Overlay notes:
 
 - Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
   first-run package data).
-- OpenClash's own writable data (subscriptions, downloaded geodata, cache)
-  lives under `/etc/openclash/` by design and does count toward the overlay.
+- OpenClash's own writable data (subscriptions, downloaded rule/proxy
+  providers, fake-IP history, cache) lives under `/etc/openclash/` by design
+  and does count toward the overlay. After the first proxy start this is
+  typically a few MiB.
+- OpenClash's init unconditionally `chown`s the baked core. On squashfs that
+  makes overlayfs copy the whole 54.7 MiB core into the overlay on the first
+  start (UBIFS compresses it to ~20-28 MiB, most of the volume).
+  `scripts/patch-openclash-init.sh` replaces the chown with a no-op at build
+  time (the core is root-owned in the squashfs), so the core stays in `/rom`;
+  an image without the patch fills the overlay on the first proxy start.
 - OpenClash's first-boot script writes `/lib/upgrade/keep.d/luci-app-openclash`
   with the **whole** `/etc/openclash/` directory. On an older image a
   keep-settings upgrade would therefore back up and restore the 55 MiB core +
@@ -355,6 +364,13 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **Fastpath state looks wrong:** `nft list ruleset | grep -A4 flowtable`
   (should be present only with the proxy Off) and `dmesg | grep -iE 'ppe|wed'`;
   re-run Proxy Switch to reconcile.
+- **Overlay jumped by ~28 MiB after the first proxy start:** unpatched
+  OpenClash copied the baked core into the overlay (see above). Current builds
+  replace that chown with a no-op. On an old flash: switch the proxy Off,
+  apply the fix from `scripts/patch-openclash-init.sh` to
+  `/etc/init.d/openclash`, remove
+  `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a
+  keep-settings sysupgrade).
 - **Build fails:** read `build.log`; the parsers and patch scripts print the
   file/line they expected. `sysupgrade -T` rejection means a profile mismatch.
 
