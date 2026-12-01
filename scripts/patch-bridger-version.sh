@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Point lede's bridger package at a newer upstream commit.
+# Point lede's bridger package at upstream master (experiment branch only).
 #
 # lede still pins bridger from 2023-05-12. The AX6000's LAN ports are MT7531
-# DSA user ports, and that old bridger loops over the ingress device chain
-# starting at the innermost device. On a DSA switch the switch is asked first;
-# it can answer "success" without installing a rule, after which the flow
-# stays on the CPU for its whole lifetime. Upstream commits 2a2d126
-# ("offload on the outermost device of the chain first") and 7a0d64f
-# ("report netlink errors back to the caller") fix that path.
+# DSA user ports, and that old bridger can accept a fake "success" from the
+# switch without installing an offload rule. Upstream master includes the DSA
+# offload fixes (2a2d126 "offload on the outermost device of the chain first",
+# 7a0d64f "report netlink errors back to the caller") plus the newer MAT/client
+# bridge work. This is deliberately not merged to master until it builds and
+# behaves.
 set -euo pipefail
 
 root="${1:-.}"
 mk="$root/package/network/services/bridger/Makefile"
 [ -f "$mk" ] || { echo "patch-bridger-version: $mk not found" >&2; exit 1; }
 
-want_date="2026-09-18"
-want_ver="2a2d1261d12e3054b9e3f9e134f51048bb1ba1ad"
+want_date="2026-11-22"
+want_ver="8c0806b72d3fc69a1c3a020ee98e9ecdbeca07c6"
 
 if grep -q "^PKG_SOURCE_VERSION:=${want_ver}$" "$mk"; then
 	echo "patch-bridger-version: already at $want_ver"

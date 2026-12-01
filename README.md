@@ -225,12 +225,13 @@ running in **every** proxy mode, because proxies only intercept *routed*
 traffic (TPROXY/NAT prerouting) while bridger only sees frames the bridge
 forwards between two ports; the two paths do not overlap.
 
-lede still pins bridger from 2023-05-12; `scripts/patch-bridger-version.sh`
-moves it to upstream `2a2d126` (2026-09-18). That update matters on this
-device: the AX6000 LAN ports are MT7531 DSA user ports, and the old version
-can get a false "success" from the switch without installing an offload rule,
-leaving the flow on the CPU for its whole lifetime. The exact commit is
-recorded in `sources.lock`.
+lede still pins bridger from 2023-05-12; on **this test branch**
+`scripts/patch-bridger-version.sh` moves it to the latest upstream master
+(`8c0806b`, 2026-11-22, experiment). That includes the DSA offload fixes:
+the old version can get a false "success" from the MT7531 switch without
+installing a rule, leaving the flow on the CPU for its whole lifetime. The
+exact commit is recorded in `sources.lock`. Master does not carry this pin or
+the bridger package until the experiment is validated.
 
 Private/local destinations are direct in both proxy stacks: OpenClash's rules
 and ssr-plus' prerouting chain (in every mode, including Global) return for
@@ -417,5 +418,6 @@ fewer jobs to avoid OOM during Go/Ruby builds.
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
 fw876/helloworld, vernesong/OpenClash, MetaCubeX/mihomo, openwrt/mt76.
-bridger is pinned to upstream `2a2d126` by `scripts/patch-bridger-version.sh`
-(recorded in `sources.lock`) instead of lede's 2023 checkout.
+On the test branch, bridger is pinned to upstream master `8c0806b` by
+`scripts/patch-bridger-version.sh` (recorded in `sources.lock`) instead of
+lede's 2023 checkout.
