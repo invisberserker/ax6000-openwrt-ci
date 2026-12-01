@@ -28,7 +28,7 @@ accident:
 | 5 GHz defaults to **HE160** (verified by the first-boot migration) | The radio is 160 MHz-capable; 160 MHz lets a 2x2 client saturate the 1 GbE ports. Stock lede always generates HE80 and LuCI only offers 160 on a fixed 1..100 channel. |
 | 2.4 GHz defaults to **HE40 + `noscan`** | The generator hardcodes 20 MHz; the 4x4 radio can do 40 MHz. `noscan` forces it (hostapd otherwise drops to 20 MHz). |
 | Width migration runs **after network/wifi is up**, then verifies the live AP width | At uci-defaults time the radio and regdb are not up, so `iw phy` shows no usable 5 GHz channel. Applying early silently leaves 80 MHz. The service reverts and retries once on failure, so 5 GHz can never be lost. |
-| **No flow offloading, no hardware offload, no WED** | All of them bypass netfilter. While a proxy is active, filtered/TPROXY'd traffic must stay in the software path. They also cannot beat the 1 GbE port ceiling. |
+| **Flow offload + PPE hardware offload + WED on by default; fastpath owned by Proxy Switch** | The fastpath bypasses netfilter, so it runs only while no proxy is active. Proxy Switch disables it (restarting the firewall, which flushes flows) before starting a proxy and re-enables it for Off. WED stays attached but only forwards offloaded flows, so it idles while the fastpath is off. |
 | **BBR + fq** enabled | Improves TCP that the router terminates itself (proxy upstream legs, downloads, DNS/TCP). Forwarded NAT traffic and Wi-Fi airtime are unaffected. |
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | Remote opkg feeds disabled, signature check restored | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
@@ -46,6 +46,8 @@ want your own values.
   512 MB RAM.
 - The router has four **1 GbE** ports; the 2.5 Gb/s link is internal
   (CPU↔switch) and cannot be reached from a port.
+- Mainline `mtk_eth_soc`/`mt76` support the MT7986 PPE (hardware flow offload)
+  and WED, so the routed fastpath can be fully offloaded without a vendor SDK.
 - Measured with an HE160 2x2 Wi-Fi 6 client: 2401.9 Mbit/s link rate and
   **~940 Mbit/s / ~113 MiB/s** to a wired 1 GbE peer — i.e. the port ceiling,
   not the Wi-Fi limit. 160 MHz is the fast and stable setting on this
@@ -110,7 +112,8 @@ never by sysupgrade from the running system.
   key and a new password immediately.
 - No proxy is running: OpenClash ships disabled and ssr-plus is disabled at the
   rc.d level (its `boot()` ignores the enable flag). Select exactly one via
-  **Services → Proxy Switch**.
+  **Services → Proxy Switch**. With the proxy Off, the flow-offload fastpath
+  and WED are active; selecting a proxy disables the fastpath.
 - The overlay is copy-on-write: a clean first boot writes generated configs,
   host keys and first-run package data, so expect roughly **1–3 MiB used**, not
   zero. Overlay usage and the OpenClash keep-list edge case are covered in
@@ -193,15 +196,37 @@ when it sees a neighbouring 40 MHz BSS. For a crowded neighbourhood set
 `htmode HE20` and remove `noscan`, or keep 40 MHz opportunistic by removing
 only `noscan`.
 
-### WED / offload
+### Offload and WED
 
-WED (Wireless Ethernet Dispatch) is the bridged-traffic counterpart of flow
-offloading: the Wi-Fi MAC can hand frames to the Ethernet/PPE engine via DMA,
-bypassing the CPU — and, like flow offloading, netfilter. That breaks the
-proxy path, so it is off. Kernel WED support is compiled in
-(`CONFIG_NET_MEDIATEK_SOC_WED=y`), but `bridger` is not installed and
-`mt7915e wed_enable` is unset. It is not needed for the 940 Mbit/s result
-above. `flow_offloading` stays off and `packet_steering` stays on.
+`flow_offloading` and `flow_offloading_hw` are enabled by default. The second
+uses the MT7986 PPE in hardware (mainline has `offload_version 2` and
+`mtk_ppe_offload`; `firewall4` pulls `kmod-nft-offload`/`kmod-nf-flow`).
+
+Both bypass netfilter, so **Proxy Switch owns them**: before starting
+OpenClash or Xray it disables both and restarts the firewall (which flushes
+existing flows); on Off it enables them again. `/etc/init.d/offload-mode`
+(START=18, before firewall) applies the same rule at boot, so a reboot cannot
+leave the fastpath on while a proxy is configured. Manual toggles in the app
+pages or LuCI firewall are allowed — run the proxy switch again (or reboot) to
+reconcile.
+
+WED (Wireless Ethernet Dispatch) is attached permanently via
+`/etc/modules.conf` (`options mt7915e wed_enable=Y`). It is not a separate
+netfilter bypass: it only forwards flows that were explicitly offloaded, so it
+stays out of the way whenever the fastpath flags are off.
+
+`bridger` is not installed: it is only needed to offload **bridged L2**
+wireless↔wired traffic; routed WAN traffic already uses PPE+WED through the
+nft flowtable. Bridged traffic stays in software (fine at 1 GbE). Add
+`CONFIG_PACKAGE_bridger=y` and stop it while proxying if you ever want that too.
+
+Offloaded flows do not pass netfilter, so `nlbwmon` and firewall counters
+undercount while the fastpath is on. Check the state with:
+
+```sh
+nft list ruleset | grep -A4 flowtable    # flowtable present only when proxy is Off
+dmesg | grep -iE 'ppe|wed'
+```
 
 ## TCP congestion control
 
@@ -227,7 +252,8 @@ Both stacks are installed; **one at a time** via **Services → Proxy Switch**
 (Off / OpenClash / Xray). The switch helper stops both cores, waits, recreates
 the dnsmasq/firewall state and starts the selected one; it runs detached from
 LuCI and the page shows live state. Do not use the per-app Enable toggles as
-the master control.
+the master control. The switch also owns the flow-offload fastpath: manual
+toggles are fine, but run the switch again afterwards to reconcile.
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.
@@ -326,6 +352,9 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   checked apply has a 90 s rollback window.
 - **BBR not active:** `sysctl net.ipv4.tcp_congestion_control`; the firewall
   `tcpcca` option must be `bbr` too.
+- **Fastpath state looks wrong:** `nft list ruleset | grep -A4 flowtable`
+  (should be present only with the proxy Off) and `dmesg | grep -iE 'ppe|wed'`;
+  re-run Proxy Switch to reconcile.
 - **Build fails:** read `build.log`; the parsers and patch scripts print the
   file/line they expected. `sysupgrade -T` rejection means a profile mismatch.
 

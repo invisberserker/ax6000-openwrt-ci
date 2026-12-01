@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# Keep the firewall fastpath in sync with the proxy mode at boot, before
+# /etc/init.d/firewall (START=19) applies it. Proxy Switch owns these settings;
+# manual LuCI changes are reconciled by running the switch again.
+START=18
+
+start() {
+	mode="$(uci -q get proxy_switch.main.mode 2>/dev/null)"
+	case "$mode" in
+	''|off) fast=1 ;;
+	*) fast=0 ;;
+	esac
+	cur="$(uci -q get firewall.@defaults[0].flow_offloading)"
+	cur_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+	if [ "$cur" = "$fast" ] && [ "$cur_hw" = "$fast" ]; then
+		return 0
+	fi
+	uci -q set firewall.@defaults[0].flow_offloading="$fast"
+	uci -q set firewall.@defaults[0].flow_offloading_hw="$fast"
+	uci -q commit firewall
+}

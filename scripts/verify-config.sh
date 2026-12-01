@@ -80,6 +80,9 @@ require PACKAGE_kmod-nft-tproxy
 require PACKAGE_kmod-nft-fullcone
 require PACKAGE_kmod-nft-nat
 require PACKAGE_kmod-nft-socket
+# Software/hardware flow offload (fastpath toggled by the proxy switch).
+require PACKAGE_kmod-nft-offload
+require PACKAGE_kmod-nf-flow
 
 # Hidden runtime glue: rpcd provides the ubus "uci" object that
 # luci.model.uci uses in LuCI 25.12 (ssr-plus' gen_config.lua depends on it),

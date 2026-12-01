@@ -4,9 +4,10 @@
 #   proxy-switch openclash|xray|off
 #
 # Stops both cores, waits for them to exit, rebuilds dnsmasq/firewall state and
-# starts the selected proxy. LuCI must never wait for it, so it always runs in
-# the background; state goes to /tmp/proxy-switch.log and
-# /tmp/proxy-switch.state.
+# starts the selected proxy. It also enables/disables the flow-offload fastpath
+# to match the mode (WED itself stays attached; see /etc/modules.conf). LuCI
+# must never wait for it, so it always runs in the background; state goes to
+# /tmp/proxy-switch.log and /tmp/proxy-switch.state.
 set -u
 
 # If some caller ever runs this from a CGI/LuCI request, keep the CGI pipes
@@ -62,6 +63,20 @@ trap 'rm -f "$PIDFILE"; rmdir "$LOCK" 2>/dev/null' EXIT
 
 uci_get() { uci -q get "proxy_switch.main.$1" 2>/dev/null; }
 
+# Flow offloading (software) and PPE hardware offload for the routed path.
+# WED is attached permanently via /etc/modules.conf; it only forwards flows
+# that were offloaded, so clearing these flags keeps the proxy path in
+# software. Proxy Switch is the owner of these two options.
+offload_wanted() {
+	[ "$1" = "off" ] && echo 1 || echo 0
+}
+
+set_offload() {
+	uci -q set firewall.@defaults[0].flow_offloading="$1"
+	uci -q set firewall.@defaults[0].flow_offloading_hw="$1"
+	uci -q commit firewall
+}
+
 OLD_MODE="$(uci_get mode)"
 log "switch requested: old=$OLD_MODE new=$MODE"
 
@@ -87,6 +102,18 @@ case "$MODE" in
 esac
 uci commit proxy_switch
 uci commit openclash
+
+# Reconcile the fastpath with the requested mode. This runs even when the mode
+# did not change, so pressing Run again fixes manual offload toggles.
+WANT_OFFLOAD="$(offload_wanted "$MODE")"
+CUR_OFFLOAD="$(uci -q get firewall.@defaults[0].flow_offloading)"
+CUR_OFFLOAD_HW="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+OFFLOAD_CHANGED=0
+if [ "$CUR_OFFLOAD" != "$WANT_OFFLOAD" ] || [ "$CUR_OFFLOAD_HW" != "$WANT_OFFLOAD" ]; then
+	set_offload "$WANT_OFFLOAD"
+	OFFLOAD_CHANGED=1
+	log "fastpath reconciled: flow_offloading=$WANT_OFFLOAD flow_offloading_hw=$WANT_OFFLOAD"
+fi
 
 # luci-app-ssr-plus registers its "config.change -> restart" trigger through
 # /etc/init.d/ucitrack, which only picks up *enabled* non-procd services.
@@ -142,6 +169,10 @@ if [ "$OLD_MODE" = "$MODE" ] && [ "$FORCE" != "force" ]; then
 			;;
 	esac
 	if [ "$already" = "1" ]; then
+		if [ "$OFFLOAD_CHANGED" = "1" ]; then
+			/etc/init.d/firewall restart >/dev/null 2>&1
+			log "fastpath applied without restarting the proxy"
+		fi
 		log "mode=$MODE already active, nothing to do"
 		echo "mode=$MODE rc=0 running=$([ "$MODE" = off ] && echo 0 || echo 1) changed=0 ts=$(date +%s)" >"$STATE"
 		exit 0
@@ -225,6 +256,6 @@ if [ "$MODE" != "off" ] && [ "$running" = "0" ]; then
 	[ "$rc" = "0" ] && rc=1
 fi
 
-log "finished: mode=$MODE rc=$rc running=$running"
+log "finished: mode=$MODE rc=$rc running=$running fastpath=$([ "$WANT_OFFLOAD" = 1 ] && echo on || echo off)"
 echo "mode=$MODE rc=$rc running=$running changed=1 ts=$(date +%s)" >"$STATE"
 exit "$rc"

@@ -70,6 +70,9 @@ for p in \
 	kmod-nft-fullcone \
 	kmod-nft-nat \
 	kmod-nft-socket \
+	kmod-nft-offload \
+	kmod-nf-flow \
+	mt7986-wo-firmware \
 	kmod-sched-core \
 	kmod-sched-bpf \
 	kmod-tcp-bbr \

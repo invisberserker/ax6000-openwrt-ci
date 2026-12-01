@@ -4,9 +4,9 @@ local util = require "luci.util"
 
 m = Map("proxy_switch", translate("Proxy Switch"),
 	translate("Select exactly one active proxy. Switching stops both, " ..
-		"restarts dnsmasq and firewall, then starts the selected one. " ..
-		"The heavy part runs in the background; the live state and the last " ..
-		"switch log are shown below."))
+		"restarts dnsmasq and firewall, and enables or disables the " ..
+		"flow-offload fastpath to match. The heavy part runs in the " ..
+		"background; the live state and the last switch log are shown below."))
 
 m:section(SimpleSection).template = "proxy_switch/status"
 

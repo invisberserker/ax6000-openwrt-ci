@@ -2,9 +2,15 @@
 # Router defaults that keep the proxy path safe. Runs from uci-defaults on
 # every new rootfs, including a "Keep settings" upgrade.
 
-# Offloading bypasses TPROXY/TUN and leaks proxy traffic.
-uci -q set firewall.@defaults[0].flow_offloading='0'
-uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+# Flow offloading (software fastpath + PPE hardware offload) is on whenever the
+# proxy is Off. Proxy Switch and /etc/init.d/offload-mode keep it in sync.
+mode="$(uci -q get proxy_switch.main.mode 2>/dev/null)"
+case "$mode" in
+''|off) fast=1 ;;
+*) fast=0 ;;
+esac
+uci -q set firewall.@defaults[0].flow_offloading="$fast"
+uci -q set firewall.@defaults[0].flow_offloading_hw="$fast"
 
 # lede's firewall4 re-applies firewall.@defaults[0].tcpcca on every start and
 # ships 'cubic', which would override BBR on each boot.
