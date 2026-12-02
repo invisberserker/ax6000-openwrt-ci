@@ -124,6 +124,7 @@ CONFIG_PACKAGE_kmod-sched-core=y
 CONFIG_PACKAGE_kmod-sched-bpf=y
 # L2 (Wi-Fi <-> wired LAN) offload to the PPE/WED; runs in every proxy mode.
 CONFIG_PACKAGE_bridger=y
+CONFIG_PACKAGE_libudebug=y
 CONFIG_PACKAGE_kmod-sched-flower=y
 CONFIG_PACKAGE_kmod-sched-act-vlan=y
 # BBR + fq for router-terminated TCP; see README.

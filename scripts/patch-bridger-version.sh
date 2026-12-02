@@ -31,6 +31,14 @@ sed -i \
 	"$mk"
 # drop the stale mirror hash; the git checkout is fetched directly
 sed -i '/^PKG_MIRROR_HASH:=/d' "$mk"
+# newer bridger links against libudebug (udebug support in ubus.c)
+if ! grep -q '+libudebug' "$mk"; then
+	sed -i 's|^\([[:space:]]*DEPENDS:=.*\)$|\1 +libudebug|' "$mk"
+fi
+grep -q '+libudebug' "$mk" || {
+	echo "patch-bridger-version: could not add libudebug dependency: $mk" >&2
+	exit 1
+}
 grep -q "^PKG_SOURCE_VERSION:=${want_ver}$" "$mk" || {
 	echo "patch-bridger-version: patch verification failed: $mk" >&2
 	exit 1

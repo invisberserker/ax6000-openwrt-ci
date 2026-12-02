@@ -74,6 +74,7 @@ for p in \
 	kmod-nf-flow \
 	mt7986-wo-firmware \
 	bridger \
+	libudebug \
 	kmod-sched-flower \
 	kmod-sched-bpf \
 	kmod-sched-act-vlan \

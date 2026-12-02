@@ -85,6 +85,7 @@ require PACKAGE_kmod-nft-offload
 require PACKAGE_kmod-nf-flow
 # Bridged LAN (Wi-Fi <-> wired) offload to PPE/WED.
 require PACKAGE_bridger
+require PACKAGE_libudebug
 require PACKAGE_kmod-sched-flower
 require PACKAGE_kmod-sched-bpf
 require PACKAGE_kmod-sched-act-vlan
