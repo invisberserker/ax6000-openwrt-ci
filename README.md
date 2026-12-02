@@ -19,6 +19,43 @@ Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
 zram-swap, Argon theme and zh-cn LuCI. The Proxy Switch page and its helper
 are in `files/`.
 
+## Bridger experiment status (test branch)
+
+This branch exists to evaluate `bridger` with WED on this device. `master`
+deliberately does not build bridger; it keeps the bridger-less image with only
+the routed fastpath.
+
+Current status: **not production-ready on this kernel.**
+
+- The build succeeds with upstream master `8c0806b`, plus `libudebug` and the
+  tc/flower/BPF modules.
+- Offload does engage: on a fresh boot/first flow, a 1 GbE Wi-Fi↔NAS transfer
+  leaves the CPU ~98% idle, and `bridger -d` logs
+  `Add flow on wlan1: Success` / `Add flow on eth0: Success`.
+- After the first connection between the same two MACs ends, later connections
+  fall back to the software bridge (~25–30% system CPU), even though the
+  filters remain installed and bridger reports no error. Direction is not the
+  variable: the first flow after a clean start is fast, later flows are not,
+  and a reboot restores one fast flow.
+- Root cause: a known kernel/bridger interaction. On MT7986 with OpenWrt
+  25.12-era `mtk_eth_soc` patches (before `pending-6.18/967-44`,
+  [openwrt/openwrt@042f7034ea](https://github.com/openwrt/openwrt/commit/042f7034ea)),
+  the PPE base L2 flow is retired when the first connection ends. The flower
+  filter stays `in_hw`, but later connections never bind to the PPE again; the
+  traffic stays in software until the flow has been idle for ~30 s.
+  Upstream main has the kernel fix, the 25.12 branch does not yet
+  ([backport PR #26484](https://github.com/openwrt/openwrt/pull/26484)).
+- Upstream has a userspace workaround proposal in
+  [nbd168/bridger#19](https://github.com/nbd168/bridger/pull/19): detect a
+  stalled hardware counter and delete/re-add the offload filter.
+- Decision: keep the experiment isolated in this branch and do not merge it
+  into `master` until either the kernel fix is backported to the lede 6.18
+  patch stack or PR #19 (or an equivalent stall-recovery patch) is validated
+  on this image. Re-check upstream in a few months.
+
+The `bridger-test` workflow is manual-only (`workflow_dispatch`) so
+documentation commits do not trigger a rebuild.
+
 ## Design decisions
 
 Short rationale for the non-obvious choices, so they are not regressed by

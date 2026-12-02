@@ -7,9 +7,6 @@ on:
         description: "lede commit/branch to build (default: master)"
         required: false
         default: "master"
-  push:
-    branches:
-      - test/bridger-upstream
 
 env:
   REPO_URL: https://github.com/coolsnowwolf/lede
