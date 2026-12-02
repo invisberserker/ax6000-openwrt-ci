@@ -31,7 +31,12 @@ sed -i \
 	"$mk"
 # drop the stale mirror hash; the git checkout is fetched directly
 sed -i '/^PKG_MIRROR_HASH:=/d' "$mk"
-# newer bridger links against libudebug (udebug support in ubus.c)
+# Keep this dependency list in sync with upstream CMakeLists when bumping:
+#   build:   libbpf libubox libubus libudebug libnl-tiny $(BPF_DEPENDS)
+#   runtime: kmod-sched-core (sch_ingress/act_mirred), kmod-sched-flower,
+#            kmod-sched-bpf, kmod-sched-act-vlan, WED + mt7986-wo-firmware
+# libudebug is new since upstream 544551f (2025-08-10); lede's package metadata
+# predates it, and OpenWrt does not inspect upstream CMake files.
 if ! grep -q '+libudebug' "$mk"; then
 	sed -i 's|^\([[:space:]]*DEPENDS:=.*\)$|\1 +libudebug|' "$mk"
 fi
