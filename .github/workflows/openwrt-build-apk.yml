@@ -1,13 +1,10 @@
 name: Build lede for Redmi AX6000 (APK)
 
-# Firmware builds are manual, but GitHub only lists a workflow that exists on
-# the default branch or has run at least once on another branch. A push to this
-# branch therefore runs the tiny "register" job only; the real build job is
-# skipped. Once registered, use Run workflow for actual builds.
+# This file is also kept on master so GitHub exposes the "Run workflow" button:
+# Actions only offers manual dispatch for workflows present on the default
+# branch. Select apk-migration under "Use workflow from"; the guard in the build
+# job refuses to run against the old master tree.
 on:
-  push:
-    branches:
-      - apk-migration
   workflow_dispatch:
     inputs:
       lede_ref:
@@ -29,25 +26,25 @@ permissions:
   contents: write
 
 concurrency:
-  # Keep the registration run from cancelling an in-progress manual build.
-  group: apk-build-${{ github.ref }}-${{ github.event_name }}
+  group: apk-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  register:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Register workflow
-        run: echo "APK workflow registered; run it manually from the Actions tab."
-
   build:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Require the APK migration tree
+        run: |
+          set -euo pipefail
+          if ! grep -qx 'CONFIG_USE_APK=y' configs/ax6000.seed; then
+            echo "This workflow must run on apk-migration; select it under 'Use workflow from'." >&2
+            exit 1
+          fi
+          test -f files/etc/uci-defaults/99-zz-immutable-apk
 
       - name: Free disk space
         run: |

@@ -63,9 +63,10 @@ Actions → **Build lede for Redmi AX6000 (APK)** → **Run workflow**.
   rollback build. Feeds still come from current heads.
 - While the APK migration is validated on its own branch, use
   `.github/workflows/openwrt-build-apk.yml`; it publishes `apk-build-*` releases
-  so test builds cannot collide with master's `build-*` tags. A push to the
-  branch runs only a small registration job; actual builds are manual. GitHub
-  does not list a workflow that has never run on a non-default branch.
+  so test builds cannot collide with master's `build-*` tags. The file is also
+  kept on master so the Actions tab exposes **Run workflow**; choose
+  `apk-migration` under “Use workflow from”. Running it against master fails
+  fast before the build.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults,
   OpenClash core-chown guard),
