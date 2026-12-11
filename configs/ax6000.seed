@@ -2,6 +2,14 @@
 # Applied with `make defconfig`; the verifiers fail the build on a
 # missing/forbidden symbol instead of silently shipping a wrong image.
 
+# --- Package manager ----------------------------------------------------------
+# LEDE master defaults to APK. Pin it explicitly so an upstream default change
+# cannot silently select opkg, and keep the openssl variant used since a97620f.
+CONFIG_USE_APK=y
+CONFIG_PACKAGE_apk-openssl=y
+# CONFIG_PACKAGE_apk-mbedtls is not set
+# CONFIG_PACKAGE_opkg is not set
+
 # --- Target ------------------------------------------------------------------
 # Custom-U-Boot 110m layout (one UBI). The -stock profile is the
 # ubi_kernel 30M + ubi 80M U-Boot default layout.
@@ -21,9 +29,6 @@ CONFIG_PACKAGE_luci-proto-ipv6=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
 CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
 CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
-# Old package-manager names; no longer exist in luci openwrt-25.12.
-# CONFIG_PACKAGE_luci-app-opkg is not set
-# CONFIG_PACKAGE_luci-i18n-opkg-zh-cn is not set
 # CONFIG_PACKAGE_luci-theme-design is not set
 
 # --- Proxy plugins -------------------------------------------------------------

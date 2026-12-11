@@ -1,0 +1,8 @@
+#!/bin/sh
+# Treat the image as immutable: no remote apk feeds. Runtime packages can
+# mismatch this kernel/ABI; rebuild instead.
+
+[ -f /etc/apk/repositories.d/distfeeds.list ] && \
+	: > /etc/apk/repositories.d/distfeeds.list
+
+exit 0

@@ -25,6 +25,13 @@ forbid() {
 # Target / storage
 require TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000
 
+# Package manager: APK only. The seed pins these, but keep the check here so a
+# future LEDE default change or seed edit cannot silently bring opkg back.
+require USE_APK
+require PACKAGE_apk-openssl
+forbid PACKAGE_apk-mbedtls
+forbid PACKAGE_opkg
+
 # LuCI / package manager / PPPoE
 require PACKAGE_luci
 require PACKAGE_luci-app-firewall

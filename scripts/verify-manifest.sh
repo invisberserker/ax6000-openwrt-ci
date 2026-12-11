@@ -48,6 +48,7 @@ for p in \
 	lyaml \
 	idn2 \
 	coreutils-timeout \
+	apk-openssl \
 	luci-app-package-manager \
 	luci-proto-ppp \
 	luci-app-firewall \
@@ -100,6 +101,8 @@ done
 # Must not be present
 for p in \
 	dnsmasq \
+	opkg \
+	apk-mbedtls \
 	ddns-scripts_aliyun \
 	ddns-scripts_dnspod \
 	luci-app-vsftpd \

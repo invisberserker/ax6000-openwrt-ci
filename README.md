@@ -3,10 +3,11 @@
 Self-built lede firmware for the **Xiaomi Redmi AX6000** (MediaTek MT7986A,
 128 MB NAND, 512 MB RAM), built by GitHub Actions from
 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) master with the
-default kernel (6.18), firewall4/nftables and opkg.
+default kernel (6.18), firewall4/nftables and the APK package manager
+(`apk-openssl`).
 
 The image is static: every package is baked into the read-only squashfs and
-remote opkg feeds are cleared on first boot. To change packages, rebuild — do
+remote APK feeds are cleared on first boot. To change packages, rebuild — do
 not install at runtime.
 
 Two proxy stacks are baked in, but **neither starts until you pick one**:
@@ -31,7 +32,8 @@ accident:
 | **Flow offload + PPE hardware offload + WED on by default; fastpath owned by Proxy Switch** | The fastpath bypasses netfilter, so it runs only while no proxy is active. Proxy Switch disables it (restarting the firewall, which flushes flows) before starting a proxy and re-enables it for Off. WED stays attached but only forwards offloaded flows, so it idles while the fastpath is off. |
 | **BBR + fq** enabled | Improves TCP that the router terminates itself (proxy upstream legs, downloads, DNS/TCP). Forwarded NAT traffic and Wi-Fi airtime are unaffected. |
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
-| Remote opkg feeds disabled, signature check restored | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
+| APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
+| Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
 | “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
 
@@ -55,24 +57,27 @@ want your own values.
 
 ## Build
 
-Actions → **Build lede for Redmi AX6000** → **Run workflow**.
+Actions → **Build lede for Redmi AX6000 (APK)** → **Run workflow**.
 
 - The only input is `lede_ref` (default `master`); pin a full commit SHA for a
   rollback build. Feeds still come from current heads.
+- While the APK migration is validated on its own branch, use
+  `.github/workflows/openwrt-build-apk.yml`; it publishes `apk-build-*` releases
+  so test builds cannot collide with master's `build-*` tags.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults,
   OpenClash core-chown guard),
   bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
-  revisions in `sources.lock`, and fails on missing/forbidden packages, an
-  over-size image, or a mismatched sysupgrade `BOARD`.
+  revisions and package manager in `sources.lock`, and fails on a
+  missing/forbidden package, over-size image or mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
-  `build-<date>-<run>-<attempt>` / `AX6000 firmware <date> <run>`; the
+  `apk-build-<date>-<run>-<attempt>` / `AX6000 APK firmware <date> <run>`; the
   sysupgrade image is stamped the same way,
   `...-sysupgrade-<date>.bin`. The workflow records the date once before
   compiling, so tag, title, image name and `SHA256SUMS` always agree.
-- Artifacts are named `ax6000-firmware-<run>-<attempt>`.
+- Artifacts are named `ax6000-apk-firmware-<run>-<attempt>`.
 
 `sources.lock` is a rollback record, not a forward-compatibility promise: a
 later feed snapshot is still a fresh build.
@@ -271,7 +276,8 @@ toggles are fine, but run the switch again afterwards to reconcile.
 
 ### Pin a new mihomo version
 
-Edit `.github/workflows/openwrt-build.yml`:
+Edit the workflow you build with (`.github/workflows/openwrt-build-apk.yml` on
+the APK branch):
 
 ```yaml
 env:
@@ -296,6 +302,8 @@ With **Keep settings**:
 - Not preserved (recreated by the new image): the baked core/geodata,
   `/etc/uci-defaults/`, and `/etc/ssrplus/` (its list files are not edited
   here; Xray nodes live in `/etc/config/shadowsocksr`).
+- The APK/opkg change does not alter this: the package database lives in the
+  rootfs and is replaced, while only `/etc/config` and the listed data survive.
 - The proxy mode is reset to Off by design.
 
 Overlay notes:
