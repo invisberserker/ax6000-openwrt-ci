@@ -1,8 +1,13 @@
 name: Build lede for Redmi AX6000 (APK)
 
-# Manual only, like master: an APK test build is expensive and the branch is
-# normally updated in batches of upstream migration work.
+# Firmware builds are manual, but GitHub only lists a workflow that exists on
+# the default branch or has run at least once on another branch. A push to this
+# branch therefore runs the tiny "register" job only; the real build job is
+# skipped. Once registered, use Run workflow for actual builds.
 on:
+  push:
+    branches:
+      - apk-migration
   workflow_dispatch:
     inputs:
       lede_ref:
@@ -24,11 +29,20 @@ permissions:
   contents: write
 
 concurrency:
-  group: apk-build-${{ github.ref }}
+  # Keep the registration run from cancelling an in-progress manual build.
+  group: apk-build-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
+  register:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Register workflow
+        run: echo "APK workflow registered; run it manually from the Actions tab."
+
   build:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
