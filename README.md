@@ -17,8 +17,9 @@ Two proxy stacks are baked in, but **neither starts until you pick one**:
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
 `wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, the upstream LuCI
-default themes (Design, with Bootstrap), and an English-only LuCI UI. The
-Proxy Switch page and its helper are in `files/`.
+default themes (Design, with Bootstrap), and an English-default LuCI UI. Only
+the two proxy pages carry zh-cn catalogs (optional 简体中文 under System →
+Language and Style). The Proxy Switch page and its helper are in `files/`.
 
 ## Design decisions
 
@@ -36,7 +37,7 @@ accident:
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
 | Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
-| LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
+| LuCI defaults to English; only the two proxy pages have zh-cn catalogs | Core LuCI does not need translations: `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps and selects only `luci-i18n-ssr-plus-zh-cn`; OpenClash's zh-cn catalog is embedded in `luci-app-openclash`. First boot pins `lang=en`; the verifiers reject other language catalogs/translation packages. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
 | “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
 
@@ -72,7 +73,7 @@ Actions → **Build lede for Redmi AX6000 (APK)** → **Run workflow**.
   fast before the build.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
-  English-only LuCI, OpenClash core-chown guard),
+  English-default LuCI, OpenClash core-chown guard),
   bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
   revisions and package manager in `sources.lock`, and fails on a
   missing/forbidden package, over-size image or mismatched sysupgrade `BOARD`.
@@ -267,10 +268,15 @@ LuCI and the page shows live state. Do not use the per-app Enable toggles as
 the master control. The switch also owns the flow-offload fastpath: manual
 toggles are fine, but run the switch again afterwards to reconcile.
 
-Both proxy LuCI pages are English-source and render in English on this
-English-only image. A few hardcoded Chinese strings remain inside the upstream
-packages (OpenClash example placeholders/YAML template comments, ssr-plus
-subscription, backup and update log messages).
+Both proxy LuCI pages are English-source and render in English by default. They
+are the only apps with zh-cn catalogs: OpenClash's is embedded in its package,
+ssr-plus's comes from `luci-i18n-ssr-plus-zh-cn`. Because core LuCI's zh-cn
+catalogs are not installed, switching **System → Language and Style →
+Language** to 简体中文 translates only the two proxy apps and leaves the rest
+in English; the setting is global, so there is no per-app language toggle.
+Hardcoded Chinese inside the upstream packages (OpenClash example
+placeholders/YAML template comments, ssr-plus subscription, backup and update
+log messages) is not translated in either language.
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.

@@ -5,9 +5,9 @@
 #    so a changed password always survives sysupgrade;
 #  - skip lede's opkg feed/conf rewrites on APK images, where /etc/opkg/* is
 #    not shipped and sed would log errors on every first boot;
-#  - keep LuCI English-only by dropping default-settings' language-pack
-#    dependencies and zh-cn catalog (default-settings would otherwise select
-#    LUCI_LANG_zh_Hans and make every app's zh-cn translation package default y);
+#  - keep core LuCI English by dropping default-settings' language-pack
+#    dependencies and zh-cn catalog, while selecting only the ssr-plus zh-cn
+#    catalog for the proxy pages' optional Chinese switch;
 #  - hostname, timezone, Wi-Fi SSID and LAN subnet (opinionated; edit the
 #    replacements in the python block below to change them).
 # Generators are patched rather than a runtime script, so both a clean boot and
@@ -120,10 +120,11 @@ print("patch-default-settings: first-boot opkg edits guarded")
 PY
 
 # ---------------------------------------------------------------------------
-# English-only LuCI. default-settings normally selects LUCI_LANG_zh_Hans via
+# English-default LuCI. default-settings normally selects LUCI_LANG_zh_Hans via
 # its dependencies, which makes every selected app's zh-cn translation package
-# default to y. Drop the language dependencies and default-settings' own zh-cn
-# catalog; verify-config and the first-boot language pin enforce English-only.
+# default to y. Drop the language dependencies; select only the ssr-plus zh-cn
+# catalog (optional Chinese switch on the proxy pages) and drop default-settings'
+# own zh-cn catalog.
 python3 - "$MAKEFILE" <<'PY'
 import sys
 
@@ -132,7 +133,7 @@ with open(path, "r", encoding="utf-8") as fh:
     text = fh.read()
 
 old_dep = "  DEPENDS:= +luci-compat +@LUCI_LANG_zh-cn +@LUCI_LANG_zh_Hans +@LUCI_LANG_en\n"
-new_dep = "  DEPENDS:= +luci-compat\n"
+new_dep = "  DEPENDS:= +luci-compat +luci-i18n-ssr-plus-zh-cn\n"
 old_po = (
     "\t$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n\n"
     "\tpo2lmo ./po/zh-cn/default.po $(1)/usr/lib/lua/luci/i18n/default.zh-cn.lmo\n"
@@ -157,9 +158,13 @@ if changed:
 
 with open(path, "r", encoding="utf-8") as fh:
     patched = fh.read()
-if "@LUCI_LANG" in patched or "default.zh-cn.lmo" in patched:
-    raise SystemExit("patch-default-settings: English-only LuCI patch verification failed")
-print("patch-default-settings: default-settings is English-only")
+if (
+    "@LUCI_LANG" in patched
+    or "default.zh-cn.lmo" in patched
+    or "luci-i18n-ssr-plus-zh-cn" not in patched
+):
+    raise SystemExit("patch-default-settings: English-default LuCI patch verification failed")
+print("patch-default-settings: default-settings is English-default (proxy zh-cn catalog only)")
 PY
 
 # ---------------------------------------------------------------------------

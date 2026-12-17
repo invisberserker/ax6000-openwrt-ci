@@ -31,10 +31,10 @@ uci -q commit network
 uci -q set openclash.config.small_flash_memory='0'
 uci -q commit openclash
 
-# English-only LuCI: no translation packages ship. Pin the UI language and drop
-# language entries that a "Keep settings" upgrade may have preserved.
+# LuCI defaults to English; the proxy zh-cn catalogs remain available so System
+# -> Language and Style can switch the proxy pages to Chinese. Reset to English
+# on every new rootfs, including a "Keep settings" upgrade.
 uci -q set luci.main.lang='en'
-uci -q delete luci.languages
 
 # Earlier images shipped Argon; a "Keep settings" upgrade keeps its
 # /etc/config/luci entry even though the files are gone. The upstream

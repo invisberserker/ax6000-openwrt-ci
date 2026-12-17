@@ -31,6 +31,7 @@ no_pkg() {
 for p in \
 	luci-app-openclash \
 	luci-app-ssr-plus \
+	luci-i18n-ssr-plus-zh-cn \
 	xray-core \
 	luci-compat \
 	rpcd \
@@ -144,9 +145,12 @@ do
 	no_pkg "$p"
 done
 
-# English-only LuCI: no translation packages in the image either.
-if awk '$1 ~ /^luci-i18n-/' "$MANIFEST" | grep -q .; then
-	echo "verify-manifest: forbidden LuCI translation package present" >&2
+# English by default; only the ssr-plus zh-cn catalog is allowed (optional
+# Chinese switch for the proxy pages). OpenClash's catalog is inside its package.
+bad_i18n="$(awk '$1 ~ /^luci-i18n-/ && $1 != "luci-i18n-ssr-plus-zh-cn" { print $1 }' "$MANIFEST")"
+if [ -n "$bad_i18n" ]; then
+	echo "verify-manifest: forbidden LuCI translation package present:" >&2
+	printf '%s\n' "$bad_i18n" >&2
 	fail=1
 fi
 

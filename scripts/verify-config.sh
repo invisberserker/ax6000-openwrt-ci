@@ -38,13 +38,18 @@ require PACKAGE_luci-app-firewall
 require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
 
-# LuCI is English-only: no language catalogs or translation packages.
+# LuCI defaults to English. Only the ssr-plus zh-cn catalog is allowed (for the
+# optional Chinese switch on the proxy pages); OpenClash ships its own catalog.
+require PACKAGE_luci-i18n-ssr-plus-zh-cn
 if grep -qE '^CONFIG_LUCI_LANG_[A-Za-z0-9_]+=[ym]$' "$CFG"; then
 	echo "verify-config: forbidden LuCI language catalog selected" >&2
 	fail=1
 fi
-if grep -qE '^CONFIG_PACKAGE_luci-i18n-[^=]+=[ym]$' "$CFG"; then
+bad_i18n="$(grep -E '^CONFIG_PACKAGE_luci-i18n-[^=]+=[ym]$' "$CFG" |
+	grep -v '^CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn=[ym]$' || true)"
+if [ -n "$bad_i18n" ]; then
 	echo "verify-config: forbidden LuCI translation package selected" >&2
+	printf '%s\n' "$bad_i18n" >&2
 	fail=1
 fi
 

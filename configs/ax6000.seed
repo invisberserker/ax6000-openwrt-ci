@@ -19,9 +19,11 @@ CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000=y
 # CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-stock is not set
 
 # --- LuCI base ----------------------------------------------------------------
-# Themes follow upstream defaults (Design + Bootstrap). LuCI is English-only:
-# patch-default-settings.sh drops default-settings' language-pack dependencies
-# and 99-router-defaults pins lang=en. See README.
+# Themes follow upstream defaults (Design + Bootstrap). LuCI defaults to
+# English: patch-default-settings.sh drops default-settings' language-pack
+# dependencies and selects only luci-i18n-ssr-plus-zh-cn so the proxy pages can
+# be switched to Chinese (OpenClash's zh-cn catalog is inside its package);
+# 99-router-defaults pins lang=en. See README.
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-app-firewall=y
 CONFIG_PACKAGE_luci-app-package-manager=y
