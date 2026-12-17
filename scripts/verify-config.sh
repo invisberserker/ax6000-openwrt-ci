@@ -153,6 +153,7 @@ forbid PACKAGE_luci-app-turboacc
 forbid PACKAGE_coremark
 forbid PACKAGE_kmod-veth
 forbid PACKAGE_luci-theme-design
+forbid PACKAGE_luci-app-design-config
 forbid PACKAGE_luci-app-opkg
 forbid PACKAGE_luci-i18n-opkg-zh-cn
 

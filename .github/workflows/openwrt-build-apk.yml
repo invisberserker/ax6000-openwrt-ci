@@ -182,7 +182,7 @@ jobs:
           cp "../${CONFIG_FILE}" .config
           make defconfig
           ./scripts/diffconfig.sh | tee diffconfig.txt
-          ../scripts/verify-config.sh .config
+          ../scripts/verify-config.sh .config 2>&1 | tee verify-config.log
           echo "::group::key config lines"
           grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE|CONFIG_USE_APK|CONFIG_PACKAGE_apk|CONFIG_PACKAGE_opkg|dnsmasq|ssr-plus|openclash|wpad|xray|htpdate|zram|package-manager' .config || true
           echo "::endgroup::"
@@ -295,6 +295,8 @@ jobs:
             openwrt/sources.lock
             openwrt/.config
             openwrt/diffconfig.txt
+            openwrt/verify-config.log
             openwrt/logs/
           if-no-files-found: ignore
+          include-hidden-files: true
           retention-days: 14
