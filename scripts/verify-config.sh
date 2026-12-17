@@ -37,8 +37,6 @@ require PACKAGE_luci
 require PACKAGE_luci-app-firewall
 require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
-require PACKAGE_luci-theme-bootstrap
-require PACKAGE_luci-theme-argon
 require PACKAGE_luci-i18n-base-zh-cn
 require PACKAGE_luci-i18n-firewall-zh-cn
 require PACKAGE_luci-i18n-package-manager-zh-cn
@@ -152,8 +150,6 @@ forbid PACKAGE_luci-app-accesscontrol
 forbid PACKAGE_luci-app-turboacc
 forbid PACKAGE_coremark
 forbid PACKAGE_kmod-veth
-forbid PACKAGE_luci-theme-design
-forbid PACKAGE_luci-app-design-config
 forbid PACKAGE_luci-app-opkg
 forbid PACKAGE_luci-i18n-opkg-zh-cn
 

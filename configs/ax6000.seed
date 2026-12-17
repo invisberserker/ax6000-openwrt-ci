@@ -19,21 +19,15 @@ CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000=y
 # CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-stock is not set
 
 # --- LuCI base ----------------------------------------------------------------
+# Themes follow upstream defaults (Design + Bootstrap); see README.
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-app-firewall=y
 CONFIG_PACKAGE_luci-app-package-manager=y
-CONFIG_PACKAGE_luci-theme-bootstrap=y
-CONFIG_PACKAGE_luci-theme-argon=y
 CONFIG_PACKAGE_luci-proto-ppp=y
 CONFIG_PACKAGE_luci-proto-ipv6=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
 CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
 CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
-# Argon is the extra theme. lede's router default list carries both Design and
-# luci-app-design-config; the latter hard-depends on luci-theme-design, so unset
-# both or the Design theme is selected back in.
-# CONFIG_PACKAGE_luci-theme-design is not set
-# CONFIG_PACKAGE_luci-app-design-config is not set
 
 # --- Proxy plugins -------------------------------------------------------------
 # ssr-plus with Xray only; VLESS/REALITY are features of the single xray-core

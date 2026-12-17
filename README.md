@@ -16,8 +16,9 @@ Two proxy stacks are baked in, but **neither starts until you pick one**:
 - **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
-`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, Argon theme and
-zh-cn LuCI. The Proxy Switch page and its helper are in `files/`.
+`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, upstream LuCI
+default themes (Design, with Bootstrap) and zh-cn LuCI. The Proxy Switch page
+and its helper are in `files/`.
 
 ## Design decisions
 
@@ -34,6 +35,7 @@ accident:
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
 | Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
+| LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config + zh-cn set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
 | “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
 

@@ -112,8 +112,6 @@ for p in \
 	luci-app-filetransfer \
 	luci-app-accesscontrol \
 	luci-app-turboacc \
-	luci-theme-design \
-	luci-app-design-config \
 	coremark \
 	kmod-veth \
 	shadowsocks-rust-sslocal \

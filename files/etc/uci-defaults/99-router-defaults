@@ -31,6 +31,15 @@ uci -q commit network
 uci -q set openclash.config.small_flash_memory='0'
 uci -q commit openclash
 
+# Earlier images shipped Argon; a "Keep settings" upgrade keeps its
+# /etc/config/luci entry even though the files are gone. The upstream
+# 30_luci-theme-* scripts have already chosen the active theme by now; drop
+# the dead Argon entry so the theme picker cannot select a missing path.
+if [ ! -d /www/luci-static/argon ] && uci -q get luci.themes.Argon >/dev/null 2>&1; then
+	uci -q delete luci.themes.Argon
+	uci -q commit luci
+fi
+
 # The keep-settings archive is normally removed by /etc/init.d/done; drop a
 # stray one (interrupted first boot) so it cannot occupy the overlay.
 rm -f /sysupgrade.tgz
