@@ -1,6 +1,6 @@
 #!/bin/sh
-# Router defaults that keep the proxy path safe. Runs from uci-defaults on
-# every new rootfs, including a "Keep settings" upgrade.
+# Router and UI defaults that keep the proxy path safe. Runs from uci-defaults
+# on every new rootfs, including a "Keep settings" upgrade.
 
 # Flow offloading (software fastpath + PPE hardware offload) is on whenever the
 # proxy is Off. Proxy Switch and /etc/init.d/offload-mode keep it in sync.
@@ -31,14 +31,20 @@ uci -q commit network
 uci -q set openclash.config.small_flash_memory='0'
 uci -q commit openclash
 
+# English-only LuCI: no translation packages ship. Pin the UI language and drop
+# language entries that a "Keep settings" upgrade may have preserved.
+uci -q set luci.main.lang='en'
+uci -q delete luci.languages
+
 # Earlier images shipped Argon; a "Keep settings" upgrade keeps its
 # /etc/config/luci entry even though the files are gone. The upstream
 # 30_luci-theme-* scripts have already chosen the active theme by now; drop
 # the dead Argon entry so the theme picker cannot select a missing path.
 if [ ! -d /www/luci-static/argon ] && uci -q get luci.themes.Argon >/dev/null 2>&1; then
 	uci -q delete luci.themes.Argon
-	uci -q commit luci
 fi
+
+uci -q commit luci
 
 # The keep-settings archive is normally removed by /etc/init.d/done; drop a
 # stray one (interrupted first boot) so it cannot occupy the overlay.

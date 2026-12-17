@@ -37,10 +37,16 @@ require PACKAGE_luci
 require PACKAGE_luci-app-firewall
 require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
-require PACKAGE_luci-i18n-base-zh-cn
-require PACKAGE_luci-i18n-firewall-zh-cn
-require PACKAGE_luci-i18n-package-manager-zh-cn
-require PACKAGE_luci-i18n-ssr-plus-zh-cn
+
+# LuCI is English-only: no language catalogs or translation packages.
+if grep -qE '^CONFIG_LUCI_LANG_[A-Za-z0-9_]+=[ym]$' "$CFG"; then
+	echo "verify-config: forbidden LuCI language catalog selected" >&2
+	fail=1
+fi
+if grep -qE '^CONFIG_PACKAGE_luci-i18n-[^=]+=[ym]$' "$CFG"; then
+	echo "verify-config: forbidden LuCI translation package selected" >&2
+	fail=1
+fi
 
 # OpenClash + mihomo (binary is baked by the workflow)
 require PACKAGE_luci-app-openclash
@@ -151,7 +157,6 @@ forbid PACKAGE_luci-app-turboacc
 forbid PACKAGE_coremark
 forbid PACKAGE_kmod-veth
 forbid PACKAGE_luci-app-opkg
-forbid PACKAGE_luci-i18n-opkg-zh-cn
 
 if [ "$fail" -ne 0 ]; then
 	echo "verify-config: FAILED" >&2

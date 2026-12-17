@@ -144,6 +144,12 @@ do
 	no_pkg "$p"
 done
 
+# English-only LuCI: no translation packages in the image either.
+if awk '$1 ~ /^luci-i18n-/' "$MANIFEST" | grep -q .; then
+	echo "verify-manifest: forbidden LuCI translation package present" >&2
+	fail=1
+fi
+
 IMAGE="$(find "$DIR" -maxdepth 1 -name '*sysupgrade*.bin' -type f | head -n1 || true)"
 [ -n "$IMAGE" ] || { echo "verify-manifest: no sysupgrade image in $DIR" >&2; exit 1; }
 

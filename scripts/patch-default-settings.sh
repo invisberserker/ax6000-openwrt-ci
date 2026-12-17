@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Patch lede's first-boot generators so a clean flash and a factory reset come
-# up with this build's defaults:
+# Patch lede's first-boot generators and default-settings metadata so a clean
+# flash and a factory reset come up with this build's defaults:
 #  - guard the default-settings root-password seed with an empty-field check
 #    so a changed password always survives sysupgrade;
 #  - skip lede's opkg feed/conf rewrites on APK images, where /etc/opkg/* is
 #    not shipped and sed would log errors on every first boot;
+#  - keep LuCI English-only by dropping default-settings' language-pack
+#    dependencies and zh-cn catalog (default-settings would otherwise select
+#    LUCI_LANG_zh_Hans and make every app's zh-cn translation package default y);
 #  - hostname, timezone, Wi-Fi SSID and LAN subnet (opinionated; edit the
 #    replacements in the python block below to change them).
 # Generators are patched rather than a runtime script, so both a clean boot and
@@ -15,9 +18,14 @@ set -euo pipefail
 
 ROOT="${1:-openwrt}"
 FILE="$ROOT/package/lean/default-settings/files/zzz-default-settings"
+MAKEFILE="$ROOT/package/lean/default-settings/Makefile"
 
 [ -f "$FILE" ] || {
 	echo "patch-default-settings: missing $FILE" >&2
+	exit 1
+}
+[ -f "$MAKEFILE" ] || {
+	echo "patch-default-settings: missing $MAKEFILE" >&2
 	exit 1
 }
 
@@ -109,6 +117,49 @@ after = sorted(line.strip() for line in patched if "sed -i" in line and "/etc/op
 if before != after or any(opkg_sed.match(line) for line in patched):
     raise SystemExit("patch-default-settings: opkg guard failed")
 print("patch-default-settings: first-boot opkg edits guarded")
+PY
+
+# ---------------------------------------------------------------------------
+# English-only LuCI. default-settings normally selects LUCI_LANG_zh_Hans via
+# its dependencies, which makes every selected app's zh-cn translation package
+# default to y. Drop the language dependencies and default-settings' own zh-cn
+# catalog; verify-config and the first-boot language pin enforce English-only.
+python3 - "$MAKEFILE" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as fh:
+    text = fh.read()
+
+old_dep = "  DEPENDS:= +luci-compat +@LUCI_LANG_zh-cn +@LUCI_LANG_zh_Hans +@LUCI_LANG_en\n"
+new_dep = "  DEPENDS:= +luci-compat\n"
+old_po = (
+    "\t$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n\n"
+    "\tpo2lmo ./po/zh-cn/default.po $(1)/usr/lib/lua/luci/i18n/default.zh-cn.lmo\n"
+)
+
+changed = False
+if old_dep in text:
+    text = text.replace(old_dep, new_dep, 1)
+    changed = True
+elif "@LUCI_LANG" in text:
+    raise SystemExit("patch-default-settings: unexpected default-settings language dependencies")
+
+if old_po in text:
+    text = text.replace(old_po, "", 1)
+    changed = True
+elif "default.zh-cn.lmo" in text:
+    raise SystemExit("patch-default-settings: unexpected default-settings zh-cn catalog install")
+
+if changed:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+with open(path, "r", encoding="utf-8") as fh:
+    patched = fh.read()
+if "@LUCI_LANG" in patched or "default.zh-cn.lmo" in patched:
+    raise SystemExit("patch-default-settings: English-only LuCI patch verification failed")
+print("patch-default-settings: default-settings is English-only")
 PY
 
 # ---------------------------------------------------------------------------
