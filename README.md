@@ -284,7 +284,7 @@ the APK branch):
 
 ```yaml
 env:
-  MIHOMO_VERSION: v1.19.34
+  MIHOMO_VERSION: v1.19.35
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
 ```
 

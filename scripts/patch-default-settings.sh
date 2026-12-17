@@ -3,6 +3,8 @@
 # up with this build's defaults:
 #  - guard the default-settings root-password seed with an empty-field check
 #    so a changed password always survives sysupgrade;
+#  - skip lede's opkg feed/conf rewrites on APK images, where /etc/opkg/* is
+#    not shipped and sed would log errors on every first boot;
 #  - hostname, timezone, Wi-Fi SSID and LAN subnet (opinionated; edit the
 #    replacements in the python block below to change them).
 # Generators are patched rather than a runtime script, so both a clean boot and
@@ -51,6 +53,63 @@ PY
 
 grep -n -A4 'AX6000_PASSWORD_GUARD' "$FILE"
 fi
+
+# ---------------------------------------------------------------------------
+# APK images have no /etc/opkg/*. lede's first-boot script still rewrites the
+# opkg feeds/signature config with sed, which logs errors on every APK first
+# boot. Wrap those commands in existence checks so opkg images are unchanged
+# and APK images skip them.
+python3 - "$FILE" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as fh:
+    lines = fh.readlines()
+
+MARKER = "# AX6000_OPKG_GUARD: /etc/opkg/* is opkg-only; skip on APK images."
+if any(MARKER in line for line in lines):
+    print("patch-default-settings: opkg guards already applied")
+    sys.exit(0)
+
+opkg_sed = re.compile(r"^sed -i\b.*?(/etc/opkg(?:/distfeeds\.conf|\.conf))(?:\s|$)")
+if not any(opkg_sed.match(line) for line in lines):
+    print("patch-default-settings: no unguarded opkg commands left; nothing to do")
+    sys.exit(0)
+
+out = []
+marker_added = False
+i = 0
+while i < len(lines):
+    match = opkg_sed.match(lines[i])
+    if not match:
+        out.append(lines[i])
+        i += 1
+        continue
+    target = match.group(1)
+    if not marker_added:
+        out.append(MARKER + "\n")
+        marker_added = True
+    out.append(f"if [ -f {target} ]; then\n")
+    while i < len(lines):
+        m = opkg_sed.match(lines[i])
+        if not m or m.group(1) != target:
+            break
+        out.append("\t" + lines[i])
+        i += 1
+    out.append("fi\n")
+
+with open(path, "w", encoding="utf-8") as fh:
+    fh.writelines(out)
+
+with open(path, "r", encoding="utf-8") as fh:
+    patched = fh.readlines()
+before = sorted(line.strip() for line in lines if "sed -i" in line and "/etc/opkg" in line)
+after = sorted(line.strip() for line in patched if "sed -i" in line and "/etc/opkg" in line)
+if before != after or any(opkg_sed.match(line) for line in patched):
+    raise SystemExit("patch-default-settings: opkg guard failed")
+print("patch-default-settings: first-boot opkg edits guarded")
+PY
 
 # ---------------------------------------------------------------------------
 # First-boot identity defaults (hostname, timezone, SSID, LAN subnet).
