@@ -167,6 +167,12 @@ jobs:
           set -euo pipefail
           ../scripts/patch-openclash-init.sh
 
+      - name: Patch OpenClash dashboards (read-only /rom)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/patch-openclash-dashboard.sh
+
       - name: Bake mihomo (clash_meta) core
         working-directory: openwrt
         run: |

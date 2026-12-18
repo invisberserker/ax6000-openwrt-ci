@@ -267,8 +267,37 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 	else
 		echo "verify-manifest: baked momo dashboard JS assets = $dash_js"
 	fi
-	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -q '/rom/usr/share/momo/ui'; then
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F '/rom/usr/share/momo/ui' >/dev/null; then
 		echo "verify-manifest: 99-router-defaults does not point momo external_ui at /rom/usr/share/momo/ui" >&2
+		fail=1
+	fi
+
+	# OpenClash baked dashboards are served from /rom and runtime updates are
+	# read-only (patch-openclash-dashboard.sh).
+	for dash in usr/share/openclash/ui/metacubexd/index.html usr/share/openclash/ui/zashboard/index.html; do
+		line="$(awk -v p="$dash" '$NF == "squashfs-root/" p { print; exit }' "$SQFS_LIST")"
+		if [ -z "$line" ]; then
+			echo "verify-manifest: missing baked /$dash in squashfs" >&2
+			fail=1
+		else
+			printf 'verify-manifest: baked /%s = %s bytes, %s\n' "$dash" \
+				"$(echo "$line" | awk '{ print $3 }')" "$(echo "$line" | awk '{ print $2 }')"
+		fi
+	done
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/yml_change.sh 2>/dev/null | grep -F "Value['external-ui'] = '/rom/usr/share/openclash/ui'" >/dev/null; then
+		echo "verify-manifest: OpenClash yml_change.sh does not serve external-ui from /rom" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl' >/dev/null; then
+		echo "verify-manifest: OpenClash init lacks /rom/usr/share/openclash in SAFE_PATHS" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/openclash_download_dashboard.sh 2>/dev/null | grep -F 'baked dashboards: read-only /rom' >/dev/null; then
+		echo "verify-manifest: OpenClash download_dashboard.sh is not the read-only /rom variant" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/lib/lua/luci/controller/openclash.lua 2>/dev/null | grep -F '/rom/usr/share/openclash/ui' >/dev/null; then
+		echo "verify-manifest: OpenClash LuCI controller still references /usr/share/openclash/ui" >&2
 		fail=1
 	fi
 fi

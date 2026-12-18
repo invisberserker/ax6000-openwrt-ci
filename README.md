@@ -73,11 +73,11 @@ Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
   English-only LuCI, `momo/Makefile` `+sing-box` removal, OpenClash core-chown
-  guard), bakes the pinned `mihomo` and static musl `sing-box` cores plus the
-  pinned zashboard UI, records the exact lede/feed/repo/core/dashboard
-  revisions and package manager in `sources.lock`, and fails on a
-  missing/forbidden package, over-size image, missing baked core/dashboard, or
-  mismatched sysupgrade `BOARD`.
+  guard, OpenClash read-only-dashboard guard), bakes the pinned `mihomo` and
+  static musl `sing-box` cores plus the pinned zashboard UI, records the exact
+  lede/feed/repo/core/dashboard revisions and package manager in
+  `sources.lock`, and fails on a missing/forbidden package, over-size image,
+  missing baked core/dashboard, or mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
@@ -277,7 +277,14 @@ OpenClash package (example placeholders/YAML template comments).
   `small_flash_memory` must stay `0` (`99-router-defaults`), otherwise the init
   script moves the core/geodata to `/tmp` on every start and it disappears
   after a reboot. Do not use the in-app core upload/update buttons — the
-  overlay cannot hold an extracted core; pin a new version and rebuild.
+  overlay cannot hold an extracted core; pin a new version and rebuild. Its
+  dashboards (`metacubexd` 3.4 MiB, `zashboard` 4.5 MiB) are baked read-only at
+  `/usr/share/openclash/ui`; `scripts/patch-openclash-dashboard.sh` points
+  mihomo's `external-ui` at `/rom/usr/share/openclash/ui`, adds
+  `/rom/usr/share/openclash` to the core's `SAFE_PATHS`, and turns the
+  dashboard update button / delete / restore paths into read-only no-ops, so a
+  click cannot copy a second 3–5 MiB dashboard into the overlay. Update
+  dashboards by bumping the `luci` feed and rebuilding.
 - **Momo / sing-box:** the static musl `sing-box` binary is baked read-only
   at `/usr/bin/sing-box`, and `momo`'s `Makefile` is patched at build time
   (`scripts/patch-momo-makefile.sh`) to drop the `+sing-box` package
@@ -402,10 +409,14 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
   `config/`, `custom/` and `overwrite/`, and `99-router-defaults` removes a
   stray `/sysupgrade.tgz` (the keep-settings archive) if an interrupted boot
   left one behind.
-- The Momo dashboard is **baked in the squashfs**, not downloaded into the
-  overlay: it is served from `/rom/usr/share/momo/ui` (see [Proxy](#proxy)), so
-  the overlay starts without a multi-MiB dashboard download and the first start
-  does not depend on GitHub being reachable through the proxy.
+- Both dashboards are **baked in the squashfs** and read-only at runtime: Momo
+  is served from `/rom/usr/share/momo/ui`, OpenClash from
+  `/rom/usr/share/openclash/ui` (see [Proxy](#proxy)). The overlay starts
+  without a multi-MiB dashboard download or copy-up, the first Momo start does
+  not need GitHub for its UI, and neither Update Dashboard button can write
+  into the overlay: Momo's update fails when it tries to write `/rom`, and
+  OpenClash's update script exits read-only (dashboard updates ship in a new
+  image).
 
 Inspect the overlay:
 
@@ -463,6 +474,14 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   `/etc/init.d/openclash`, remove
   `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a
   keep-settings sysupgrade).
+- **Update Dashboard in Momo or OpenClash errors / does nothing:** intentional
+  in current images — both dashboards are baked read-only, Momo's update fails
+  writing `/rom` (`momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`),
+  and OpenClash's update script exits read-only (`external-ui=/rom/usr/share/openclash/ui`).
+  Bump `ZASHBOARD_VERSION` or the `luci` feed and rebuild to update. If the overlay grows by several MiB under
+  `/overlay/upper/usr/share/openclash/ui` or `/overlay/upper/etc/momo/run/ui`,
+  an old image or a bypassed patch let a dashboard copy up; reflash the fixed
+  image.
 - **Build fails:** read `build.log`; the parsers and patch scripts print the
   file/line they expected. `sysupgrade -T` rejection means a profile mismatch.
 
@@ -472,10 +491,11 @@ The GitHub workflow is the authoritative recipe. A rough manual build uses the
 same repo files: clone lede, run `scripts/patch-default-settings.sh` and
 `scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
 feeds, run `scripts/patch-momo-makefile.sh`, `./scripts/feeds update -i` and
-`./scripts/feeds install -a`, run `scripts/patch-openclash-init.sh`, bake the
-`mihomo` and static musl `sing-box` cores the same way the workflow does, bake
-the dashboard with `scripts/bake-momo-dashboard.sh` (pins below), then
-`make defconfig`, `make download`, `make -j$(nproc)` and
+`./scripts/feeds install -a`, run `scripts/patch-openclash-init.sh` and
+`scripts/patch-openclash-dashboard.sh`, bake the `mihomo` and static musl
+`sing-box` cores the same way the workflow does, bake the dashboard with
+`scripts/bake-momo-dashboard.sh` (pins below), then `make defconfig`,
+`make download`, `make -j$(nproc)` and
 `scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
 listed in the workflow's “Install build dependencies” step. On a small VM use
 fewer jobs to avoid OOM during Ruby/host builds.
