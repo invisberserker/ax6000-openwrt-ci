@@ -13,7 +13,7 @@ not install at runtime.
 Two proxy stacks are baked in, but **neither starts until you pick one**:
 
 - **OpenClash + mihomo** (pinned core, see [Proxy](#proxy))
-- **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
+- **OpenWrt-momo + sing-box** (pinned static musl core, see [Proxy](#proxy))
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
 `wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, the upstream LuCI
@@ -38,7 +38,7 @@ accident:
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
-| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
+| “Keep settings” preserves `/etc/config/`, not the baked proxy cores | The ~55 MiB `clash_meta` core + geodata and ~83 MiB `sing-box` binary come from the new image; backing them up bloats the overlay and can fail the restore. |
 
 Opinionated defaults (hostname, SSID, timezone, LAN subnet, initial root
 password) are seeded by `scripts/patch-default-settings.sh`. They are a matter
@@ -60,30 +60,31 @@ want your own values.
 
 ## Build
 
-Actions → **Build lede for Redmi AX6000 (APK)** → **Run workflow**.
+Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
 
 - The only input is `lede_ref` (default `master`); pin a full commit SHA for a
   rollback build. Feeds still come from current heads.
-- While the APK migration is validated on its own branch, use
-  `.github/workflows/openwrt-build-apk.yml`; it publishes `apk-build-*` releases
-  so test builds cannot collide with master's `build-*` tags. The file is also
-  kept on master so the Actions tab exposes **Run workflow**; choose
-  `apk-migration` under “Use workflow from”. Running it against master fails
-  fast before the build.
+- Use `.github/workflows/openwrt-build-momo.yml` on `experiment/openwrt-momo`;
+  it publishes `momo-build-*` releases so test builds cannot collide with
+  master's `build-*` or `apk-build-*` tags. To expose **Run workflow** in the
+  Actions UI, a copy of the workflow file must also exist on the default
+  branch; choose `experiment/openwrt-momo` under “Use workflow from”. Running
+  it against a tree without the Momo config fails fast before the build.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
-  English-only LuCI, OpenClash core-chown guard),
-  bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
-  revisions and package manager in `sources.lock`, and fails on a
-  missing/forbidden package, over-size image or mismatched sysupgrade `BOARD`.
+  English-only LuCI, `momo/Makefile` `+sing-box` removal, OpenClash core-chown
+  guard), bakes the pinned `mihomo` and static musl `sing-box` cores, records
+  the exact lede/feed/repo/core revisions and package manager in
+  `sources.lock`, and fails on a missing/forbidden package, over-size image,
+  missing baked core, or mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
-  `apk-build-<date>-<run>-<attempt>` / `AX6000 APK firmware <date> <run>`; the
-  sysupgrade image is stamped the same way,
-  `...-sysupgrade-<date>.bin`. The workflow records the date once before
-  compiling, so tag, title, image name and `SHA256SUMS` always agree.
-- Artifacts are named `ax6000-apk-firmware-<run>-<attempt>`.
+  `momo-build-<date>-<run>-<attempt>` / `AX6000 Momo firmware <date> <run>`;
+  the sysupgrade image is stamped the same way, `...-sysupgrade-<date>.bin`.
+  The workflow records the date once before compiling, so tag, title, image
+  name and `SHA256SUMS` always agree.
+- Artifacts are named `ax6000-momo-firmware-<run>-<attempt>`.
 
 `sources.lock` is a rollback record, not a forward-compatibility promise: a
 later feed snapshot is still a fresh build.
@@ -97,10 +98,10 @@ LuCI → System → Backup / Flash Firmware → upload the sysupgrade image.
 - Optionally validate first: `sysupgrade -T <image>`; if it rejects the image,
   do not flash it.
 - “Keep settings” preserves the whole `/etc/config/` (network, wireless, DHCP,
-  firewall, proxy nodes), the root password and SSH host keys, plus the
-  OpenClash `config/`/`custom/`/`overwrite/` data. It intentionally resets the
-  proxy mode to Off and re-applies the image defaults for flow
-  offloading/packet steering.
+  firewall, proxy nodes), the root password and SSH host keys, the OpenClash
+  `config/`/`custom/`/`overwrite/` data, and the Momo `profiles/`/`subscriptions/`
+  data. It intentionally resets the proxy mode to Off and re-applies the image
+  defaults for flow offloading/packet steering.
 - Recovery: power off, hold Reset, power on for ~15 s, open
   `http://192.168.31.1` and flash a known-good factory/sysupgrade image. The
   bootloader is never touched by this project.
@@ -122,9 +123,8 @@ never by sysupgrade from the running system.
   comes up with the seeded defaults from `scripts/patch-default-settings.sh`.
   The Wi-Fi is open and the root password is a well-known default: set a WPA
   key and a new password immediately.
-- No proxy is running: OpenClash ships disabled and ssr-plus is disabled at the
-  rc.d level (its `boot()` ignores the enable flag). Select exactly one via
-  **Services → Proxy Switch**. With the proxy Off, the flow-offload fastpath
+- No proxy is running: both OpenClash and Momo ship disabled. Select exactly one
+  via **Services → Proxy Switch**. With the proxy Off, the flow-offload fastpath
   and WED are active; selecting a proxy disables the fastpath.
 - The overlay is copy-on-write: a clean first boot writes generated configs,
   host keys and first-run package data, so expect roughly **1–3 MiB used**, not
@@ -215,7 +215,7 @@ uses the MT7986 PPE in hardware (mainline has `offload_version 2` and
 `mtk_ppe_offload`; `firewall4` pulls `kmod-nft-offload`/`kmod-nf-flow`).
 
 Both bypass netfilter, so **Proxy Switch owns them**: before starting
-OpenClash or Xray it disables both and restarts the firewall (which flushes
+OpenClash or Momo it disables both and restarts the firewall (which flushes
 existing flows); on Off it enables them again. `/etc/init.d/offload-mode`
 (START=18, before firewall) applies the same rule at boot, so a reboot cannot
 leave the fastpath on while a proxy is configured. Manual toggles in the app
@@ -261,7 +261,7 @@ To go back to CUBIC: set `tcpcca` to `cubic` in Network → Firewall → General
 ## Proxy
 
 Both stacks are installed; **one at a time** via **Services → Proxy Switch**
-(Off / OpenClash / Xray). The switch helper stops both cores, waits, recreates
+(Off / OpenClash / Momo). The switch helper stops both cores, waits, recreates
 the dnsmasq/firewall state and starts the selected one; it runs detached from
 LuCI and the page shows live state. Do not use the per-app Enable toggles as
 the master control. The switch also owns the flow-offload fastpath: manual
@@ -269,8 +269,7 @@ toggles are fine, but run the switch again afterwards to reconcile.
 
 Both proxy LuCI pages are English-source and render in English on this
 English-only image. A few hardcoded Chinese strings remain inside the upstream
-packages (OpenClash example placeholders/YAML template comments, ssr-plus
-subscription, backup and update log messages).
+OpenClash package (example placeholders/YAML template comments).
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.
@@ -278,49 +277,87 @@ subscription, backup and update log messages).
   script moves the core/geodata to `/tmp` on every start and it disappears
   after a reboot. Do not use the in-app core upload/update buttons — the
   overlay cannot hold an extracted core; pin a new version and rebuild.
-- **ssr-plus / Xray:** VLESS/REALITY is configured in the ssr-plus pages; only
-  the `xray-core` binary is installed (no other engines). Two easy mistakes:
-  select the node as **Global Server**, and keep its type `v2ray` (the importer
-  writes `type 'v2ray'` + `v2ray_protocol`). Otherwise the panel stays at
-  `NOT RUNNING` with no obvious error. If the generated config is empty,
-  `rpcd`/`ubus` is the usual cause.
+- **Momo / sing-box:** the static musl `sing-box` binary is baked read-only
+  at `/usr/bin/sing-box`, and `momo`'s `Makefile` is patched at build time
+  (`scripts/patch-momo-makefile.sh`) to drop the `+sing-box` package
+  dependency so LEDE does not compile Go/sing-box from source. Momo uses
+  `socket cgroupv2` (`CONFIG_KERNEL_CGROUPS`, `CONFIG_KERNEL_CGROUP_BPF`,
+  `kmod-nft-socket`) and `kmod-dummy` (`momo-dummy`) — all baked into the
+  image.
 
-### Pin a new mihomo version
+### Momo TUN mode + LAN device whitelisting
 
-Edit the workflow you build with (`.github/workflows/openwrt-build-apk.yml` on
-the APK branch):
+When using a `sing-box` TUN profile on a router with `momo` and only routing
+a whitelist of LAN devices:
+
+1. **Disable `auto_route` in the `tun` inbound** (`"auto_route": false`, and
+   omit or disable `auto_redirect` / `strict_route`). `momo` creates its own
+   policy-routing table (`tun_route_table`, default `81`) and `table inet momo`
+   nftables rules (`lan_tun` / `router_tun`); enabling `auto_route` in
+   `sing-box` would take over all router/LAN traffic globally and bypass Momo's
+   per-device ACLs.
+2. **Keep a `direct` `dns-in` inbound** matching `momo.core.dns_inbound_tag`
+   (default `dns-in`, e.g. `listen_port: 1053`) with `{ "inbound": "dns-in",
+   "action": "hijack-dns" }` in `route.rules`. `momo` does not modify
+   `dnsmasq`; instead it redirects port 53 in `lan_dns_hijack` per ACL rule.
+3. **Whitelist LAN devices in Momo → Proxy Config → LAN Proxy → Access Control:**
+   disable or delete the default catch-all rule (`dns=1, proxy=1` with no
+   IP/MAC), and add an enabled rule listing only the whitelisted device MACs
+   (or static IPs) with `DNS` and `Proxy` enabled. Unlisted LAN devices stay on
+   untouched `dnsmasq` and direct WAN routing.
+4. **Flow offload stays off while Momo is active:** `firewall4`'s `flowtable`
+   is global on `forward` and would short-circuit `mangle_prerouting_lan`
+   packet marking for whitelisted devices; `network.globals.packet_steering=1`
+   still keeps software NAT near 1 Gbps for direct devices.
+
+### Pin a new mihomo or sing-box version
+
+Edit `.github/workflows/openwrt-build-momo.yml`:
 
 ```yaml
 env:
   MIHOMO_VERSION: v1.19.35
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
+  SING_BOX_VERSION: 1.14.9
+  SING_BOX_SHA256: <sha256 of sing-box-<version>-linux-arm64-musl.tar.gz>
 ```
 
-Then run the workflow. It downloads
-`mihomo-linux-arm64-<version>.gz`, checks the SHA, verifies the ELF
-architecture, bakes the core uncompressed and records the version in
-`sources.lock`. Use a stable tag (no `Prerelease-Alpha`).
+Then run the workflow. It downloads `mihomo-linux-arm64-<version>.gz` and
+`sing-box-<version>-linux-arm64-musl.tar.gz` (always use the `-linux-arm64-musl`
+static build — the non-musl `linux-arm64` archive is dynamically linked to
+glibc and will not run on OpenWrt), checks both SHA256 sums, verifies the ELF
+architecture (and static linkage for `sing-box`), bakes both cores read-only,
+and records their versions in `sources.lock`. Use stable tags (no
+`Prerelease-Alpha`).
 
 ## Sysupgrade and overlay
 
 With **Keep settings**:
 
 - Preserved: all of `/etc/config/` (base-files directory conffile), so network,
-  wireless, DHCP, firewall and proxy nodes survive; `/etc/shadow`,
+  wireless, DHCP, firewall and proxy profiles survive; `/etc/shadow`,
   `/etc/passwd`, `/etc/group` and `/etc/dropbear/` keep the root password and
-  SSH keys; `files/etc/sysupgrade.conf` adds the OpenClash `config/` (subscriptions),
-  `custom/` and `overwrite/` data.
-- Not preserved (recreated by the new image): the baked core/geodata,
-  `/etc/uci-defaults/`, and `/etc/ssrplus/` (its list files are not edited
-  here; Xray nodes live in `/etc/config/shadowsocksr`).
+  SSH keys; `files/etc/sysupgrade.conf` keeps the OpenClash `config/`
+  (subscriptions), `custom/` and `overwrite/` data, plus Momo's `profiles/`
+  and `subscriptions/` (mirrored by `/lib/upgrade/keep.d/momo`).
+- Not preserved (recreated by the new image): the baked `clash_meta` and
+  `sing-box` cores, geodata, `/etc/momo/run/`, and `/etc/uci-defaults/`.
 - The APK/opkg change does not alter this: the package database lives in the
   rootfs and is replaced, while only `/etc/config` and the listed data survive.
 - The proxy mode is reset to Off by design.
 
-Overlay notes:
+Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB usable):
 
+- The built sysupgrade image (`kernel` + `squashfs` rootfs with both baked
+  `clash_meta` and `sing-box` cores) is ~58–61 MiB, leaving ~45–48 MiB raw UBI
+  (`rootfs_data`) / ~38–42 MiB usable UBIFS overlay; `verify-manifest.sh`
+  computes and reports exact numbers on every CI build.
 - Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
-  first-run package data).
+  first-run package data; `momo` adds < 10 KiB on first boot and writes runtime
+  logs to tmpfs under `/var/log/momo/`).
+- Unlike OpenClash's init script, `OpenWrt-momo` never runs `chown` or `chmod`
+  on `/usr/bin/sing-box`, so the 83 MiB binary stays in read-only `/rom`
+  (squashfs) and is never copied into the writable overlay.
 - OpenClash's own writable data (subscriptions, downloaded rule/proxy
   providers, fake-IP history, cache) lives under `/etc/openclash/` by design
   and does count toward the overlay. After the first proxy start this is
@@ -356,9 +393,7 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **If master is broken:** find the last green lede commit and rerun with
   `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
   revisions from the last good release's `sources.lock`.
-- **Bump mihomo:** see [Pin a new mihomo version](#pin-a-new-mihomo-version).
-- **Bump Xray:** it comes from the helloworld `dev` feed; pin a feed revision
-  in `configs/feeds.conf` if needed.
+- **Bump mihomo or sing-box:** see [Pin a new mihomo or sing-box version](#pin-a-new-mihomo-or-sing-box-version).
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the
   verifiers fail on missing/forbidden symbols.
 - **Known-good rollback:** keep the last release image and its `sources.lock`.
@@ -371,9 +406,10 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 
 ## Troubleshooting
 
-- **Proxy says `NOT RUNNING`:** check the app's own log; for ssr-plus make sure
-  the node is the Global Server and its type is `v2ray`; if its generated
-  config is 0 bytes, restart `rpcd`.
+- **Proxy says `NOT RUNNING`:** check the app's own log (OpenClash → Overview →
+  Start Log, or Momo → Log → App Log / Core Log); for Momo TUN profiles ensure
+  `dns-in` and `tun-in` tags match Momo → Core settings and `auto_route` is
+  `false`.
 - **5 GHz stays at 80/20 MHz:** `logread | grep wifi-width`; check
   `iw reg get` and `iw phy`; the channel must be a fixed 1..100 for 160 MHz.
 - **A Wi-Fi width change rolls back:** apply from a wired client; LuCI's
@@ -398,13 +434,16 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 The GitHub workflow is the authoritative recipe. A rough manual build uses the
 same repo files: clone lede, run `scripts/patch-default-settings.sh` and
 `scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
-feeds, bake the mihomo core the same way the workflow does, then
+feeds, run `scripts/patch-momo-makefile.sh`, `./scripts/feeds update -i` and
+`./scripts/feeds install -a`, run `scripts/patch-openclash-init.sh`, bake the
+`mihomo` and static musl `sing-box` cores the same way the workflow does, then
 `make defconfig`, `make download`, `make -j$(nproc)` and
 `scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
 listed in the workflow's “Install build dependencies” step. On a small VM use
-fewer jobs to avoid OOM during Go/Ruby builds.
+fewer jobs to avoid OOM during Ruby/host builds.
 
 ## Sources
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
-fw876/helloworld, vernesong/OpenClash, MetaCubeX/mihomo, openwrt/mt76.
+nikkinikki-org/OpenWrt-momo, SagerNet/sing-box, vernesong/OpenClash,
+MetaCubeX/mihomo, openwrt/mt76.

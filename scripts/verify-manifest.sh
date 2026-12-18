@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Verify the built image, manifest, size and sysupgrade metadata.
+# Verify the built image, manifest, size, UBI headroom, baked cores and sysupgrade metadata.
 # Usage: scripts/verify-manifest.sh [target-dir]
 set -euo pipefail
 
 DIR="${1:-bin/targets/mediatek/filogic}"
-MAX_IMAGE_BYTES="${MAX_IMAGE_BYTES:-100000000}" # 100 MB safety ceiling
+MAX_IMAGE_BYTES="${MAX_IMAGE_BYTES:-85000000}" # ~81.1 MiB ceiling (leaves >= ~25 MiB raw UBI overlay on 110 MiB UBI)
+UBI_USABLE_BYTES="${UBI_USABLE_BYTES:-111149056}" # 106 MiB typical usable UBI volume space on 110 MiB custom U-Boot layout
 
 [ -d "$DIR" ] || { echo "verify-manifest: missing $DIR" >&2; exit 1; }
 
@@ -30,24 +31,22 @@ no_pkg() {
 # Must be present
 for p in \
 	luci-app-openclash \
-	luci-app-ssr-plus \
-	xray-core \
+	momo \
+	luci-app-momo \
 	luci-compat \
 	rpcd \
+	rpcd-mod-ucode \
+	rpcd-mod-file \
 	libubus-lua \
 	libuci-lua \
 	luci-lib-jsonc \
 	luci-lib-nixio \
-	lua-neturl \
-	coreutils \
-	ipt2socks \
-	dns2tcp \
-	microsocks \
-	nping \
-	resolveip \
-	lyaml \
-	idn2 \
-	coreutils-timeout \
+	ucode \
+	ucode-mod-fs \
+	ucode-mod-ubus \
+	ucode-mod-uci \
+	jsonfilter \
+	jshn \
 	apk-openssl \
 	luci-app-package-manager \
 	luci-proto-ppp \
@@ -65,8 +64,11 @@ for p in \
 	htop \
 	dnsmasq-full \
 	ipset \
+	nftables-json \
 	kmod-tun \
+	kmod-dummy \
 	kmod-inet-diag \
+	kmod-netlink-diag \
 	kmod-nft-tproxy \
 	kmod-nft-fullcone \
 	kmod-nft-nat \
@@ -114,6 +116,8 @@ for p in \
 	luci-app-turboacc \
 	coremark \
 	kmod-veth \
+	luci-app-ssr-plus \
+	xray-core \
 	shadowsocks-rust-sslocal \
 	shadowsocks-rust-ssserver \
 	shadowsocks-libev-ss-local \
@@ -138,6 +142,7 @@ for p in \
 	dns2socks-rust \
 	3proxy \
 	mihomo \
+	sing-box \
 	v2ray-geoip \
 	v2ray-geosite
 do
@@ -154,22 +159,25 @@ IMAGE="$(find "$DIR" -maxdepth 1 -name '*sysupgrade*.bin' -type f | head -n1 || 
 [ -n "$IMAGE" ] || { echo "verify-manifest: no sysupgrade image in $DIR" >&2; exit 1; }
 
 SIZE="$(stat -c%s "$IMAGE")"
-printf 'verify-manifest: image %s = %s bytes (%.1f MiB), limit %s bytes\n' \
-	"$(basename "$IMAGE")" "$SIZE" "$(awk -v b="$SIZE" 'BEGIN { printf "%.1f", b/1048576 }')" "$MAX_IMAGE_BYTES"
+printf 'verify-manifest: image %s = %s bytes (%.2f MiB), limit %s bytes (%.2f MiB)\n' \
+	"$(basename "$IMAGE")" "$SIZE" "$(awk -v b="$SIZE" 'BEGIN { printf "%.2f", b/1048576 }')" \
+	"$MAX_IMAGE_BYTES" "$(awk -v b="$MAX_IMAGE_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')"
 if [ "$SIZE" -gt "$MAX_IMAGE_BYTES" ]; then
 	echo "verify-manifest: image exceeds size ceiling" >&2
 	fail=1
 fi
 
 # sysupgrade-tar layout: a CONTROL file and root/kernel entries.
-TAR_LIST="$(mktemp)"
-trap 'rm -f "$TAR_LIST"' EXIT
-tar -tf "$IMAGE" > "$TAR_LIST" 2>/dev/null || true
-if ! grep -qE '/CONTROL$' "$TAR_LIST"; then
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TAR_VERBOSE="$TMP_DIR/tar.list"
+tar -tvf "$IMAGE" > "$TAR_VERBOSE" 2>/dev/null || true
+
+if ! awk '{ print $NF }' "$TAR_VERBOSE" | grep -qE '/CONTROL$'; then
 	echo "verify-manifest: image has no CONTROL file" >&2
 	fail=1
 else
-	CONTROL="$(grep -E '/CONTROL$' "$TAR_LIST" | head -n1)"
+	CONTROL="$(awk '{ print $NF }' "$TAR_VERBOSE" | grep -E '/CONTROL$' | head -n1)"
 	BOARD="$(tar -xOf "$IMAGE" "$CONTROL" 2>/dev/null | sed -n 's/^BOARD=//p' | head -n1 || true)"
 	if [ "$BOARD" != "xiaomi_redmi-router-ax6000" ]; then
 		echo "verify-manifest: unexpected BOARD='$BOARD' (want xiaomi_redmi-router-ax6000)" >&2
@@ -179,12 +187,64 @@ else
 	fi
 fi
 
-for entry in root kernel; do
-	if ! grep -qE "/${entry}$" "$TAR_LIST"; then
-		echo "verify-manifest: image has no ${entry} entry" >&2
+KERNEL_BYTES="$(awk '$NF ~ /\/kernel$/ { sum += $3 } END { print sum + 0 }' "$TAR_VERBOSE")"
+ROOT_ENTRY="$(awk '$NF ~ /\/root$/ { print $NF; exit }' "$TAR_VERBOSE")"
+ROOT_BYTES="$(awk '$NF ~ /\/root$/ { sum += $3 } END { print sum + 0 }' "$TAR_VERBOSE")"
+
+if [ "$KERNEL_BYTES" -eq 0 ]; then
+	echo "verify-manifest: image has no kernel entry" >&2
+	fail=1
+fi
+if [ -z "$ROOT_ENTRY" ] || [ "$ROOT_BYTES" -eq 0 ]; then
+	echo "verify-manifest: image has no root entry" >&2
+	fail=1
+fi
+
+if [ "$KERNEL_BYTES" -gt 0 ] && [ "$ROOT_BYTES" -gt 0 ]; then
+	TOTAL_VOL_BYTES=$((KERNEL_BYTES + ROOT_BYTES))
+	if [ "$TOTAL_VOL_BYTES" -gt "$MAX_IMAGE_BYTES" ]; then
+		echo "verify-manifest: kernel+root ($TOTAL_VOL_BYTES bytes) exceeds ceiling ($MAX_IMAGE_BYTES)" >&2
 		fail=1
 	fi
-done
+	RAW_OVERLAY_BYTES=$((UBI_USABLE_BYTES - TOTAL_VOL_BYTES))
+	if [ "$RAW_OVERLAY_BYTES" -lt 0 ]; then
+		RAW_OVERLAY_BYTES=0
+	fi
+	USABLE_UBIFS_BYTES="$(awk -v b="$RAW_OVERLAY_BYTES" 'BEGIN { printf "%.0f", b * 0.88 }')"
+	printf 'verify-manifest: UBI layout: kernel=%.2f MiB, rootfs=%.2f MiB, kernel+rootfs=%.2f MiB\n' \
+		"$(awk -v b="$KERNEL_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')" \
+		"$(awk -v b="$ROOT_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')" \
+		"$(awk -v b="$TOTAL_VOL_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')"
+	printf 'verify-manifest: UBI headroom (~106 MiB usable): ~%.2f MiB raw rootfs_data (~%.2f MiB usable UBIFS overlay)\n' \
+		"$(awk -v b="$RAW_OVERLAY_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')" \
+		"$(awk -v b="$USABLE_UBIFS_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')"
+fi
+
+# Verify both baked proxy cores exist inside the squashfs rootfs with 0755 root/root.
+if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
+	ROOT_IMG="$TMP_DIR/root.squashfs"
+	SQFS_LIST="$TMP_DIR/squashfs.list"
+	tar -xOf "$IMAGE" "$ROOT_ENTRY" > "$ROOT_IMG"
+	unsquashfs -ll "$ROOT_IMG" > "$SQFS_LIST"
+	for core in etc/openclash/core/clash_meta usr/bin/sing-box; do
+		line="$(awk -v p="$core" '$NF == "squashfs-root/" p || $NF == p { print; exit }' "$SQFS_LIST")"
+		if [ -z "$line" ]; then
+			echo "verify-manifest: missing baked core /$core in squashfs" >&2
+			fail=1
+			continue
+		fi
+		perms="$(echo "$line" | awk '{ print $1 }')"
+		owner="$(echo "$line" | awk '{ print $2 }')"
+		cbytes="$(echo "$line" | awk '{ print $3 }')"
+		if [ "$perms" != "-rwxr-xr-x" ] || [ "$owner" != "root/root" ]; then
+			echo "verify-manifest: bad mode/owner for /$core: $perms $owner (want -rwxr-xr-x root/root)" >&2
+			fail=1
+		else
+			printf 'verify-manifest: baked /%s = %s bytes (%.2f MiB), %s %s\n' \
+				"$core" "$cbytes" "$(awk -v b="$cbytes" 'BEGIN { printf "%.2f", b/1048576 }')" "$perms" "$owner"
+		fi
+	done
+fi
 
 # Convenience checksum file for the artifact/release.
 (
