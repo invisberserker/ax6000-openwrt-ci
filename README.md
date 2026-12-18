@@ -73,10 +73,11 @@ Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
   English-only LuCI, `momo/Makefile` `+sing-box` removal, OpenClash core-chown
-  guard), bakes the pinned `mihomo` and static musl `sing-box` cores, records
-  the exact lede/feed/repo/core revisions and package manager in
-  `sources.lock`, and fails on a missing/forbidden package, over-size image,
-  missing baked core, or mismatched sysupgrade `BOARD`.
+  guard), bakes the pinned `mihomo` and static musl `sing-box` cores plus the
+  pinned zashboard UI, records the exact lede/feed/repo/core/dashboard
+  revisions and package manager in `sources.lock`, and fails on a
+  missing/forbidden package, over-size image, missing baked core/dashboard, or
+  mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
@@ -283,7 +284,13 @@ OpenClash package (example placeholders/YAML template comments).
   dependency so LEDE does not compile Go/sing-box from source. Momo uses
   `socket cgroupv2` (`CONFIG_KERNEL_CGROUPS`, `CONFIG_KERNEL_CGROUP_BPF`,
   `kmod-nft-socket`) and `kmod-dummy` (`momo-dummy`) — all baked into the
-  image.
+  image. Momo's Clash-API dashboard (zashboard) is **baked read-only** at
+  `/usr/share/momo/ui` (pinned `ZASHBOARD_VERSION` in the workflow,
+  `scripts/bake-momo-dashboard.sh`); `99-router-defaults` sets
+  `momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`, so the UI is
+  served from the squashfs instead of being downloaded into
+  `/etc/momo/run/ui` on the overlay, and "Update Dashboard" fails read-only
+  (no lower+upper duplicate). Bump the pin and rebuild to update it.
 
 ### Momo TUN mode + LAN device whitelisting
 
@@ -322,7 +329,7 @@ a whitelist of LAN devices:
    packet marking for whitelisted devices; `network.globals.packet_steering=1`
    still keeps software NAT near 1 Gbps for direct devices.
 
-### Pin a new mihomo or sing-box version
+### Pin a new mihomo, sing-box or zashboard version
 
 Edit `.github/workflows/openwrt-build-momo.yml`:
 
@@ -332,15 +339,17 @@ env:
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
   SING_BOX_VERSION: 1.14.9
   SING_BOX_SHA256: <sha256 of sing-box-<version>-linux-arm64-musl.tar.gz>
+  ZASHBOARD_VERSION: v3.30.0
+  ZASHBOARD_SHA256: <sha256 of dist-cdn-fonts.zip>
 ```
 
 Then run the workflow. It downloads `mihomo-linux-arm64-<version>.gz` and
 `sing-box-<version>-linux-arm64-musl.tar.gz` (always use the `-linux-arm64-musl`
 static build — the non-musl `linux-arm64` archive is dynamically linked to
-glibc and will not run on OpenWrt), checks both SHA256 sums, verifies the ELF
-architecture (and static linkage for `sing-box`), bakes both cores read-only,
-and records their versions in `sources.lock`. Use stable tags (no
-`Prerelease-Alpha`).
+glibc and will not run on OpenWrt) and zashboard's `dist-cdn-fonts.zip`, checks
+all three SHA256 sums, verifies the ELF architecture (and static linkage for
+`sing-box`), bakes the cores and dashboard read-only, and records their
+versions in `sources.lock`. Use stable tags (no `Prerelease-Alpha`).
 
 ## Sysupgrade and overlay
 
@@ -353,7 +362,10 @@ With **Keep settings**:
   (subscriptions), `custom/` and `overwrite/` data, plus Momo's `profiles/`
   and `subscriptions/` (mirrored by `/lib/upgrade/keep.d/momo`).
 - Not preserved (recreated by the new image): the baked `clash_meta` and
-  `sing-box` cores, geodata, `/etc/momo/run/`, and `/etc/uci-defaults/`.
+  `sing-box` cores, geodata, the baked zashboard UI at `/usr/share/momo/ui`,
+  `/etc/momo/run/`, and `/etc/uci-defaults/`. On a keep-settings upgrade
+  `99-router-defaults` re-points `momo.mixin.external_control_ui_path` at the
+  new image's `/rom/usr/share/momo/ui` and removes any stale overlay dashboard.
 - The APK/opkg change does not alter this: the package database lives in the
   rootfs and is replaced, while only `/etc/config` and the listed data survive.
 - The proxy mode is reset to Off by design.
@@ -390,6 +402,10 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
   `config/`, `custom/` and `overwrite/`, and `99-router-defaults` removes a
   stray `/sysupgrade.tgz` (the keep-settings archive) if an interrupted boot
   left one behind.
+- The Momo dashboard is **baked in the squashfs**, not downloaded into the
+  overlay: it is served from `/rom/usr/share/momo/ui` (see [Proxy](#proxy)), so
+  the overlay starts without a multi-MiB dashboard download and the first start
+  does not depend on GitHub being reachable through the proxy.
 
 Inspect the overlay:
 
@@ -457,14 +473,23 @@ same repo files: clone lede, run `scripts/patch-default-settings.sh` and
 `scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
 feeds, run `scripts/patch-momo-makefile.sh`, `./scripts/feeds update -i` and
 `./scripts/feeds install -a`, run `scripts/patch-openclash-init.sh`, bake the
-`mihomo` and static musl `sing-box` cores the same way the workflow does, then
+`mihomo` and static musl `sing-box` cores the same way the workflow does, bake
+the dashboard with `scripts/bake-momo-dashboard.sh` (pins below), then
 `make defconfig`, `make download`, `make -j$(nproc)` and
 `scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
 listed in the workflow's “Install build dependencies” step. On a small VM use
 fewer jobs to avoid OOM during Ruby/host builds.
 
+The baked dashboard is fetched with the same pin as the workflow:
+
+```sh
+ZASHBOARD_VERSION=v3.30.0 \
+ZASHBOARD_SHA256=eb701f407523740cd725d5e4e737af7965d4d812eb23fc34d065e0cd06b7366e \
+	scripts/bake-momo-dashboard.sh openwrt
+```
+
 ## Sources
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
 nikkinikki-org/OpenWrt-momo, SagerNet/sing-box, vernesong/OpenClash,
-MetaCubeX/mihomo, openwrt/mt76.
+MetaCubeX/mihomo, Zephyruso/zashboard, openwrt/mt76.

@@ -31,6 +31,18 @@ uci -q commit network
 uci -q set openclash.config.small_flash_memory='0'
 uci -q commit openclash
 
+# Momo's Clash-API dashboard (zashboard) is baked read-only in the squashfs at
+# /usr/share/momo/ui. Serve it from the /rom lower layer so "Update Dashboard"
+# (which writes experimental.clash_api.external_ui) fails read-only instead of
+# copying a second copy into /etc/momo/run/ui in the overlay; dashboard updates
+# ship in a new image (bump ZASHBOARD_VERSION in the workflow). Also drop any
+# overlay copy left by an earlier image that downloaded the UI at first start.
+if [ -f /rom/usr/share/momo/ui/index.html ]; then
+	uci -q set momo.mixin.external_control_ui_path='/rom/usr/share/momo/ui'
+	uci -q commit momo
+	rm -rf /etc/momo/run/ui
+fi
+
 # English-only LuCI: no translation packages ship. Pin the UI language and drop
 # language entries that a "Keep settings" upgrade may have preserved.
 uci -q set luci.main.lang='en'

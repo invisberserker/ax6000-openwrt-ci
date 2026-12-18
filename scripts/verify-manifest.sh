@@ -243,6 +243,34 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 				"$core" "$cbytes" "$(awk -v b="$cbytes" 'BEGIN { printf "%.2f", b/1048576 }')" "$perms" "$owner"
 		fi
 	done
+
+	# Baked Momo dashboard (zashboard): served from /rom by
+	# momo.mixin.external_control_ui_path (set in etc/uci-defaults/99-router-defaults).
+	dash_index="$(awk '$NF == "squashfs-root/usr/share/momo/ui/index.html" { print; exit }' "$SQFS_LIST")"
+	if [ -z "$dash_index" ]; then
+		echo "verify-manifest: missing baked /usr/share/momo/ui/index.html in squashfs" >&2
+		fail=1
+	else
+		dash_owner="$(echo "$dash_index" | awk '{ print $2 }')"
+		dash_bytes="$(echo "$dash_index" | awk '{ print $3 }')"
+		if [ "$dash_owner" != "root/root" ] || [ "$dash_bytes" -lt 100 ]; then
+			echo "verify-manifest: bad baked dashboard index: $dash_index" >&2
+			fail=1
+		else
+			printf 'verify-manifest: baked /usr/share/momo/ui/index.html = %s bytes, %s\n' "$dash_bytes" "$dash_owner"
+		fi
+	fi
+	dash_js="$(awk '$NF ~ /^squashfs-root\/usr\/share\/momo\/ui\/assets\/.*\.js$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$dash_js" -lt 1 ]; then
+		echo "verify-manifest: missing baked /usr/share/momo/ui/assets/*.js in squashfs" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked momo dashboard JS assets = $dash_js"
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -q '/rom/usr/share/momo/ui'; then
+		echo "verify-manifest: 99-router-defaults does not point momo external_ui at /rom/usr/share/momo/ui" >&2
+		fail=1
+	fi
 fi
 
 # Convenience checksum file for the artifact/release.
