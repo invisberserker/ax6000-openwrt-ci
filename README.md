@@ -380,19 +380,25 @@ With **Keep settings**:
 Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB usable):
 
 - The built sysupgrade image (`kernel` + `squashfs` rootfs with both baked
-  `clash_meta` and `sing-box` cores) is ~58–61 MiB, leaving ~45–48 MiB raw UBI
-  (`rootfs_data`) / ~38–42 MiB usable UBIFS overlay; `verify-manifest.sh`
-  computes and reports exact numbers on every CI build.
+  `clash_meta` and `sing-box` cores, geodata and both dashboards) is
+  ~60–64 MiB, leaving ~42–46 MiB raw UBI (`rootfs_data`) / ~37–40 MiB usable
+  UBIFS overlay; `verify-manifest.sh` computes and reports exact numbers on
+  every CI build.
 - Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
   first-run package data; `momo` adds < 10 KiB on first boot and writes runtime
-  logs to tmpfs under `/var/log/momo/`).
+  logs to tmpfs under `/var/log/momo/`). The dashboards (momo zashboard
+  5.2 MiB and OpenClash's 7.9 MiB, uncompressed) are **in the squashfs**, not
+  in the overlay; on current images the Update Dashboard buttons are read-only
+  no-ops, so clicking them adds nothing to the overlay either.
 - Unlike OpenClash's init script, `OpenWrt-momo` never runs `chown` or `chmod`
   on `/usr/bin/sing-box`, so the 83 MiB binary stays in read-only `/rom`
   (squashfs) and is never copied into the writable overlay.
 - OpenClash's own writable data (subscriptions, downloaded rule/proxy
   providers, fake-IP history, cache) lives under `/etc/openclash/` by design
   and does count toward the overlay. After the first proxy start this is
-  typically a few MiB.
+  typically a few MiB (the imported config's YAML rule providers are the
+  biggest item; binary `.mrs` providers are much smaller than YAML). The
+  baked dashboards add 0 because they are served read-only from `/rom`.
 - OpenClash's init unconditionally `chown`s the baked core. On squashfs that
   makes overlayfs copy the whole 54.7 MiB core into the overlay on the first
   start (UBIFS compresses it to ~20-28 MiB, most of the volume).
@@ -432,7 +438,7 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **If master is broken:** find the last green lede commit and rerun with
   `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
   revisions from the last good release's `sources.lock`.
-- **Bump mihomo or sing-box:** see [Pin a new mihomo or sing-box version](#pin-a-new-mihomo-or-sing-box-version).
+- **Bump mihomo, sing-box or zashboard:** see [Pin a new mihomo, sing-box or zashboard version](#pin-a-new-mihomo-sing-box-or-zashboard-version).
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the
   verifiers fail on missing/forbidden symbols.
 - **Known-good rollback:** keep the last release image and its `sources.lock`.
