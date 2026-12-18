@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verify the built image, manifest, size, UBI headroom, baked cores and sysupgrade metadata.
+# Verify the built image, manifest, size, UBI headroom, baked cores/dashboards and
+# sysupgrade metadata.
 # Usage: scripts/verify-manifest.sh [target-dir]
 set -euo pipefail
 

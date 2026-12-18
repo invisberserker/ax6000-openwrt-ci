@@ -1,9 +1,9 @@
 name: Build lede for Redmi AX6000 (APK + Momo)
 
 # To expose the manual "Run workflow" button on GitHub Actions, a copy of this
-# workflow file must also exist on the default branch. Select
-# experiment/openwrt-momo under "Use workflow from"; the guard step below
-# refuses to run against trees that lack the Momo/APK configuration.
+# workflow file must also exist on the default branch. Select the branch you
+# want to build under "Use workflow from"; the guard step below refuses to run
+# against trees that lack the APK + Momo configuration.
 on:
   workflow_dispatch:
     inputs:
@@ -23,10 +23,14 @@ env:
   MIHOMO_SHA256: c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
   SING_BOX_VERSION: 1.14.10
   SING_BOX_SHA256: a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1
+  # Dashboard pins: refresh these from upstream before each run; see README
+  # "Dashboard pins". Yacd-meta is built from its release-tag source archive.
   METACUBEXD_VERSION: v1.280.2
   METACUBEXD_SHA256: feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
-  YACD_META_COMMIT: bb3e67021893ed91362770c43f8aa812429aa384
-  YACD_META_SHA256: 2b7bb77fd67461194c9cff93eaaeba5eef17b2097627a02244c82fa7905022c7
+  YACD_META_VERSION: v0.9.0
+  YACD_META_COMMIT: aa14bc21bf8e270a5db94a17bfa400aa9e0e3edd
+  YACD_META_SHA256: a72faef3b1d2630008e601f428191ae579daebd89ba94b42c0b5c4e8a6991b7b
+  YACD_META_BUN_VERSION: 1.4.4
 
 permissions:
   contents: write
@@ -47,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! grep -qx 'CONFIG_USE_APK=y' configs/ax6000.seed || ! grep -qx 'CONFIG_PACKAGE_luci-app-momo=y' configs/ax6000.seed; then
-            echo "This workflow must run on experiment/openwrt-momo; select it under 'Use workflow from'." >&2
+            echo "This workflow requires the APK + Momo tree (experiment/openwrt-momo lineage); select the right branch under 'Use workflow from'." >&2
             exit 1
           fi
           test -f files/etc/uci-defaults/99-zz-immutable-apk
@@ -226,12 +230,17 @@ jobs:
           ../scripts/bake-openclash-dashboard.sh .
           echo "- MetaCubeXD ${METACUBEXD_VERSION} pinned and baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Setup Bun (Yacd-meta build)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.YACD_META_BUN_VERSION }}
+
       - name: Bake Momo dashboard (Yacd-meta)
         working-directory: openwrt
         run: |
           set -euo pipefail
           ../scripts/bake-momo-dashboard.sh .
-          echo "- Yacd-meta ${YACD_META_COMMIT:0:12} pinned and baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Yacd-meta ${YACD_META_VERSION} (${YACD_META_COMMIT:0:12}) built from pinned source and baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify upstream contracts and baked dashboards (pre-compile)
         working-directory: openwrt
@@ -271,8 +280,11 @@ jobs:
             echo "sing_box_sha256=${SING_BOX_SHA256}"
             echo "metacubexd_version=${METACUBEXD_VERSION}"
             echo "metacubexd_sha256=${METACUBEXD_SHA256}"
+            echo "yacd_meta_version=${YACD_META_VERSION}"
             echo "yacd_meta_commit=${YACD_META_COMMIT}"
-            echo "yacd_meta_sha256=${YACD_META_SHA256}"
+            echo "yacd_meta_source_sha256=${YACD_META_SHA256}"
+            echo "yacd_meta_bun_version=${YACD_META_BUN_VERSION}"
+            echo "yacd_meta_bundle_sha256=$(cat openwrt/yacd-meta.bundle.sha256)"
             echo "config_sha256=$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
             echo "resolved_config_sha256=$(sha256sum openwrt/.config | awk '{print $1}')"
           } | tee openwrt/sources.lock
@@ -350,7 +362,7 @@ jobs:
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
             --title "AX6000 Momo firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
-            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; sing-box v${SING_BOX_VERSION}; MetaCubeXD ${METACUBEXD_VERSION}; Yacd-meta ${YACD_META_COMMIT:0:7}; kernel follows lede master." \
+            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; sing-box v${SING_BOX_VERSION}; MetaCubeXD ${METACUBEXD_VERSION}; Yacd-meta ${YACD_META_VERSION} (${YACD_META_COMMIT:0:7}); kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
             openwrt/bin/targets/mediatek/filogic/SHA256SUMS \

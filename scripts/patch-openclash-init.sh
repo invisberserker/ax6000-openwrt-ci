@@ -5,7 +5,7 @@
 # it. chown() follows the symlink and overlayfs copies the whole 54.7 MiB file
 # into the writable overlay before applying the metadata change, even when the
 # owner is already root:root. UBIFS compresses that to roughly 20-28 MiB, which
-# is most of the ~48 MiB overlay.
+# is most of the ~36.6 MiB overlay.
 #
 # Replace the chown with a no-op instead of guarding it with stat: busybox stat
 # is not guaranteed to be enabled in an OpenWrt image and its -L flag is not

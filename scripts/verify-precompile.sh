@@ -797,6 +797,11 @@ else:
         err("baked momo dashboard index.html is not Yacd-meta")
     if "zashboard" in idx.lower():
         err("baked momo dashboard appears to be zashboard, not Yacd-meta")
+    env_ver = os.environ.get("YACD_META_VERSION", "").lstrip("v")
+    if env_ver:
+        js_text = "\n".join(read_text(p) for p in walk_files(momo_ui_dir) if p.endswith(".js"))
+        if f"version:`{env_ver}`" not in js_text:
+            err(f"baked momo Yacd-meta JS does not report YACD_META_VERSION {env_ver!r}")
     check_ui_refs(momo_ui_dir, idx, "baked momo dashboard")
     js_count = 0
     css_count = 0

@@ -142,7 +142,7 @@ if marker not in text:
     guard = (
         "\n# " + marker + "\n"
         "# The dashboards are baked in the read-only squashfs and mihomo serves them from\n"
-        "# /rom/usr/share/openclash/ui. A runtime update would copy a second 3-5 MiB\n"
+        "# /rom/usr/share/openclash/ui. A runtime update would copy a second multi-MiB\n"
         "# dashboard into the overlay; rebuild the image (bump the MetaCubeXD pin in the\n"
         "# workflow) to update dashboards instead.\n"
         'LOG_OUT "Control Panel【${1:-?} - ${2:-?}】is baked read-only in this image; rebuild the firmware to update."\n'
