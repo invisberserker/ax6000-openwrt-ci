@@ -38,7 +38,6 @@ for p in \
 	rpcd-mod-ucode \
 	rpcd-mod-file \
 	libubus-lua \
-	libuci-lua \
 	luci-lib-jsonc \
 	luci-lib-nixio \
 	ucode \

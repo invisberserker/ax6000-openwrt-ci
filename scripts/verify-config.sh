@@ -90,7 +90,6 @@ require PACKAGE_kmod-nf-flow
 require PACKAGE_rpcd
 require PACKAGE_rpcd-mod-ucode
 require PACKAGE_libubus-lua
-require PACKAGE_libuci-lua
 require PACKAGE_luci-lib-jsonc
 require PACKAGE_luci-lib-nixio
 require PACKAGE_ucode-mod-fs
