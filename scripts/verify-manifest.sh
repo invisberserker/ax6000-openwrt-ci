@@ -148,7 +148,11 @@ do
 	no_pkg "$p"
 done
 
-# English-only LuCI: no translation packages in the image either.
+# Post-build backstop for the English-only check in verify-config.sh:
+# verify-config.sh is the primary pre-compile gate (a selected LUCI_LANG_* /
+# luci-i18n-* fails before compile); this confirms the actual built package
+# manifest agrees. If it fires here, the compile step may have succeeded but
+# the workflow run fails and no artifact/release is published.
 if awk '$1 ~ /^luci-i18n-/' "$MANIFEST" | grep -q .; then
 	echo "verify-manifest: forbidden LuCI translation package present" >&2
 	fail=1

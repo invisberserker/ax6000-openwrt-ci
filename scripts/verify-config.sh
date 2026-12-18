@@ -39,6 +39,8 @@ require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
 
 # LuCI is English-only: no language catalogs or translation packages.
+# This is the PRECOMPILE gate: it runs before make download/compile, so a
+# selected LUCI_LANG_* or luci-i18n-* package fails the run before any build.
 if grep -qE '^CONFIG_LUCI_LANG_[A-Za-z0-9_]+=[ym]$' "$CFG"; then
 	echo "verify-config: forbidden LuCI language catalog selected" >&2
 	fail=1

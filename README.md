@@ -98,9 +98,14 @@ Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
      invocation, `momo.conf` mixin section, no new option writer/path; baked
      momo UI and UCI defaults; APK feed-clear policy.
   3. `make defconfig` + `verify-config.sh` enforce target/package invariants
-     (APK-only, required/forbidden packages, no translation catalogs).
+     (APK-only, required/forbidden packages, no `LUCI_LANG_*` /
+     `luci-i18n-*` selection) **before compile**; this is the primary
+     English-only gate.
   4. `verify-manifest.sh` checks the built squashfs (cores, dashboards,
-     patched scripts), UBI size/headroom and sysupgrade `BOARD`.
+     patched scripts), UBI size/headroom, sysupgrade `BOARD` and the final
+     package manifest (including a backstop `luci-i18n-*` check). It runs
+     after compile because it checks the actual artifact; if it fails, the
+     workflow run fails and artifact upload/release are skipped.
   `verify-precompile.log` is uploaded with the artifacts and failure logs.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
