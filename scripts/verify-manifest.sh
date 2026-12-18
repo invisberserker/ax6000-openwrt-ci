@@ -271,6 +271,10 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: 99-router-defaults does not point momo external_ui at /rom/usr/share/momo/ui" >&2
 		fail=1
 	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-zz-immutable-apk 2>/dev/null | grep -F '/etc/apk/repositories.d/distfeeds.list' >/dev/null; then
+		echo "verify-manifest: 99-zz-immutable-apk feed-clear script missing from squashfs" >&2
+		fail=1
+	fi
 
 	# OpenClash baked dashboards are served from /rom and runtime updates are
 	# read-only (patch-openclash-dashboard.sh).

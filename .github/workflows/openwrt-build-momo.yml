@@ -214,6 +214,12 @@ jobs:
           ../scripts/bake-momo-dashboard.sh .
           echo "- zashboard ${ZASHBOARD_VERSION} baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify upstream contracts and baked dashboards (pre-compile)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/verify-precompile.sh . 2>&1 | tee verify-precompile.log
+
       - name: Load and verify config
         working-directory: openwrt
         run: |
@@ -308,6 +314,7 @@ jobs:
             openwrt/sources.lock
             openwrt/diffconfig.txt
             openwrt/verify-manifest.log
+            openwrt/verify-precompile.log
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -342,6 +349,7 @@ jobs:
             openwrt/diffconfig.txt
             openwrt/verify-config.log
             openwrt/verify-manifest.log
+            openwrt/verify-precompile.log
             openwrt/logs/
           if-no-files-found: ignore
           include-hidden-files: true
