@@ -38,8 +38,9 @@ accident:
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
 | Remote APK feed lists cleared; local `.apk` still allowed | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk update`/`apk upgrade` cannot pull packages built for another snapshot/kernel ABI. This is policy, not a lock: local `apk add --no-network /tmp/pkg.apk` works (tested), writes the overlay and is lost on sysupgrade. See [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget). |
-| Cores, geodata and dashboards baked read-only | The 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and both dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Baked and served from `/rom`; Update Dashboard cannot write there, so it cannot create a second copy. |
-| Upstream drift fails CI **before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors; `scripts/verify-precompile.sh` checks OpenClash/Momo Makefiles, momo mixin/init wiring, default dashboard and update paths before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
+| Cores, geodata and dashboards baked read-only | The 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and the pinned dashboards (MetaCubeXD 7.9 MiB + Yacd-meta 2.7 MiB) would fill most of the 36.6 MiB overlay if downloaded/copied up. Baked and served from `/rom`; Update Dashboard cannot write there, so it cannot create a second copy. |
+| Dashboards pinned from upstream releases, not feed bundles | OpenClash's feed source tree bundles stale UI snapshots (metacubexd ~v1.176, zashboard Oct-2025). The workflow instead downloads pinned MetaCubeXD (release tarball + SHA256) and Yacd-meta (gh-pages commit zip + SHA256) into `files/`, removes the feed's bundled UI tree, and records the pins in `sources.lock`. zashboard is not baked. |
+| Upstream drift fails CI **before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors or changed dashboard defaults; `scripts/verify-precompile.sh` checks OpenClash/Momo Makefiles, momo mixin/init/LuCI wiring, default dashboard, pinned dashboard identity/layout and update paths before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no translation packages selected) | No translation requirement; `default-settings` would otherwise select `LUCI_LANG_zh_Hans` and auto-pull zh-cn packs. `patch-default-settings.sh` drops the language deps/catalog, first boot pins `lang=en` + clears `luci.languages`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. See [Proxy](#proxy) for the momo `po` / OpenClash `.lmo` nuance. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
@@ -78,34 +79,44 @@ Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
   English-only LuCI, `momo/Makefile` `+sing-box` removal, OpenClash core-chown
-  guard, OpenClash read-only-dashboard guard), bakes the pinned `mihomo` and
-  static musl `sing-box` cores plus the pinned zashboard UI, runs
+  guard, OpenClash read-only-dashboard/pinned-UI guard, momo dashboard
+  defaults), bakes the pinned `mihomo` and static musl `sing-box` cores plus
+  the pinned MetaCubeXD (OpenClash) and Yacd-meta (momo) dashboards, runs
   `scripts/verify-precompile.sh` before `make download`, records the exact
   lede/feed/repo/core/dashboard revisions and package manager in
   `sources.lock`, and fails on a missing/forbidden package, over-size image,
-  missing baked core/dashboard, or mismatched sysupgrade `BOARD`.
+  missing/wrong baked core or dashboard, or mismatched sysupgrade `BOARD`.
 - **Fail-fast checks, in order** (so an upstream Makefile/logic change shows
   up as a red run instead of a flashable broken image):
   1. `patch-momo-makefile.sh`, `patch-openclash-init.sh`,
-     `patch-openclash-dashboard.sh` abort if their exact expected
-     files/lines/anchors are gone.
+     `patch-openclash-dashboard.sh`, `patch-momo-dashboard.sh` abort if their
+     exact expected files/lines/anchors are gone, if the feed-bundled UI tree
+     cannot be removed, or if upstream momo's default dashboard path/URL changed.
   2. `scripts/verify-precompile.sh` runs after feeds, patches and baking and
-     before `make download`: OpenClash rootfs copy recipe, baked UI dirs and
-     `default_dashboard`, `/rom` `external-ui`, `SAFE_PATHS`, read-only update
-     guard/paths, no new bare `/usr/share/openclash/ui` writer or dashboard
-     shell script; momo Makefile install recipes, `mixin.uc` `external_ui` /
-     `external_controller` mapping and merge order, `core_only` mixin
-     invocation, `momo.conf` mixin section, no new option writer/path; baked
-     momo UI and UCI defaults; APK feed-clear policy.
+     before `make download`: OpenClash package version, rootfs copy recipe,
+     exact `default_dashboard`/type values and `yml_change.sh` fallback, feed UI
+     tree removed, pinned MetaCubeXD identity/`_nuxt` layout, `/rom`
+     `external-ui`, `SAFE_PATHS`, exact download-option set/URLs/prefixes,
+     read-only guard placement/paths, controller/guide/status/settings patched
+     and no new `default_dashboard` writer or dashboard shell script; momo
+     Makefile install recipes, `mixin.uc` `external_ui` /
+     `external_ui_download_url` / `external_controller` / `secret` mapping and
+     merge order, `core_only` mixin invocation, `-D $RUN_DIR`, `momo.conf`
+     patched path/URL and mixin section, LuCI preset list and Update/Open
+     Dashboard rpcd contract, no new `external_control_ui_*` writer/path; baked
+     MetaCubeXD and Yacd-meta assets plus `zzz-dashboard-defaults` ordering and
+     UCI defaults; APK feed-clear policy.
   3. `make defconfig` + `verify-config.sh` enforce target/package invariants
      (APK-only, required/forbidden packages, no `LUCI_LANG_*` /
      `luci-i18n-*` selection) **before compile**; this is the primary
      English-only gate.
-  4. `verify-manifest.sh` checks the built squashfs (cores, dashboards,
-     patched scripts), UBI size/headroom, sysupgrade `BOARD` and the final
-     package manifest (including a backstop `luci-i18n-*` check). It runs
-     after compile because it checks the actual artifact; if it fails, the
-     workflow run fails and artifact upload/release are skipped.
+  4. `verify-manifest.sh` checks the built squashfs (cores; pinned MetaCubeXD
+     and Yacd-meta assets; no zashboard directories; patched OpenClash
+     script/guide/status/settings; `zzz-dashboard-defaults`; config defaults),
+     UBI size/headroom, sysupgrade `BOARD` and the final package manifest
+     (including a backstop `luci-i18n-*` check). It runs after compile because
+     it checks the actual artifact; if it fails, the workflow run fails and
+     artifact upload/release are skipped.
   `verify-precompile.log` is uploaded with the artifacts and failure logs.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
@@ -308,7 +319,9 @@ momo's LuCI JS/ucode is English/ASCII, but upstream now includes
 `po/zh_Hans/momo.po` (defined as the hidden, unselected `luci-i18n-momo-zh-cn`
 package). `99-router-defaults` sets `luci.main.lang=en` and deletes
 `luci.languages`; `verify-config.sh` / `verify-manifest.sh` reject selected
-`LUCI_LANG_*` / `luci-i18n-*` packages.
+`LUCI_LANG_*` / `luci-i18n-*` packages. The baked static dashboards
+(MetaCubeXD, Yacd-meta) also contain their own upstream UI locale strings
+inside their JS bundles; no LuCI translation packages are added for them.
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.
@@ -316,27 +329,39 @@ package). `99-router-defaults` sets `luci.main.lang=en` and deletes
   script moves the core/geodata to `/tmp` on every start and it disappears
   after a reboot. Do not use the in-app core upload/update buttons — the
   overlay cannot hold an extracted core; pin a new version and rebuild. Its
-  dashboards (`metacubexd` 3.4 MiB, `zashboard` 4.5 MiB) are baked read-only at
-  `/usr/share/openclash/ui`; `scripts/patch-openclash-dashboard.sh` points
-  mihomo's `external-ui` at `/rom/usr/share/openclash/ui`, adds
-  `/rom/usr/share/openclash` to the core's `SAFE_PATHS`, and turns the
+  dashboard is **pinned MetaCubeXD** (`METACUBEXD_VERSION` +
+  `METACUBEXD_SHA256` in the workflow), baked read-only at
+  `/usr/share/openclash/ui/metacubexd`; zashboard is **not** baked.
+  `scripts/patch-openclash-dashboard.sh` removes the feed's bundled UI
+  snapshots, points mihomo's `external-ui` at `/rom/usr/share/openclash/ui`,
+  adds `/rom/usr/share/openclash` to the core's `SAFE_PATHS`, turns the
   dashboard update/delete/restore paths read-only (the update script exits
-  before downloading), so a click cannot copy a second 3–5 MiB dashboard into
-  the overlay. Update dashboards by bumping the `luci` feed and rebuilding.
+  before downloading), drops the "Update Zashboard Version" row, and changes
+  the onboarding tip and Copy Address fallback to MetaCubeXD. A click cannot
+  copy a second multi-MiB dashboard into the overlay. Update the dashboard by
+  bumping the pin and rebuilding.
 - **Momo / sing-box:** the static musl `sing-box` binary is baked read-only
   at `/usr/bin/sing-box`, and `momo`'s `Makefile` is patched at build time
   (`scripts/patch-momo-makefile.sh`) to drop the `+sing-box` package
   dependency so LEDE does not compile Go/sing-box from source. Momo uses
   `socket cgroupv2` (`CONFIG_KERNEL_CGROUPS`, `CONFIG_KERNEL_CGROUP_BPF`,
   `kmod-nft-socket`) and `kmod-dummy` (`momo-dummy`) — all baked into the
-  image. Momo's Clash-API dashboard (zashboard) is **baked read-only** at
-  `/usr/share/momo/ui` (pinned `ZASHBOARD_VERSION` in the workflow,
-  `scripts/bake-momo-dashboard.sh`); `99-router-defaults` sets
-  `momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`, so the UI is
-  served from the squashfs instead of being downloaded into
-  `/etc/momo/run/ui` on the overlay. Momo's Update Dashboard still tries its
-  download but fails when writing `/rom` (no lower+upper duplicate); bump the
-  pin and rebuild to update it.
+  image. Momo's Clash-API dashboard is **pinned Yacd-meta**
+  (`YACD_META_COMMIT` + `YACD_META_SHA256` in the workflow), **baked
+  read-only** at `/usr/share/momo/ui` (`scripts/bake-momo-dashboard.sh`).
+  `scripts/patch-momo-dashboard.sh` changes momo's default
+  `external_control_ui_path` / `external_control_ui_download_url` to the baked
+  `/rom` path and Yacd-meta update URL and drops the Zashboard presets from
+  LuCI. `files/etc/uci-defaults/zzz-dashboard-defaults` re-applies the momo
+  path/URL (and OpenClash's `default_dashboard=metacubexd`) after the package
+  uci-defaults, so keep-settings upgrades from zashboard images move to the
+  baked dashboards. The UI is served from the squashfs instead of being
+  downloaded into `/etc/momo/run/ui` on the overlay. Momo's Update Dashboard
+  still tries its download but fails when writing `/rom` (no lower+upper
+  duplicate); bump the pins and rebuild to update it. The Clash API listener
+  itself still has to come from the selected profile or
+  `momo.mixin.external_control_api_listen` (the image does not open it by
+  default).
 
 ### Momo TUN mode + LAN device whitelisting
 
@@ -375,7 +400,7 @@ a whitelist of LAN devices:
    packet marking for whitelisted devices; `network.globals.packet_steering=1`
    still keeps software NAT near 1 Gbps for direct devices.
 
-### Pin a new mihomo, sing-box or zashboard version
+### Pin a new mihomo, sing-box or dashboard version
 
 Edit `.github/workflows/openwrt-build-momo.yml`:
 
@@ -385,17 +410,40 @@ env:
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
   SING_BOX_VERSION: 1.14.10
   SING_BOX_SHA256: <sha256 of sing-box-<version>-linux-arm64-musl.tar.gz>
-  ZASHBOARD_VERSION: v3.30.0
-  ZASHBOARD_SHA256: <sha256 of dist-cdn-fonts.zip>
+  METACUBEXD_VERSION: v1.280.2
+  METACUBEXD_SHA256: <sha256 of compressed-dist.tgz>
+  YACD_META_COMMIT: <full 40-char gh-pages commit>
+  YACD_META_SHA256: <sha256 of the commit zip>
 ```
 
 Then run the workflow. It downloads `mihomo-linux-arm64-<version>.gz` and
 `sing-box-<version>-linux-arm64-musl.tar.gz` (always use the `-linux-arm64-musl`
 static build — the non-musl `linux-arm64` archive is dynamically linked to
-glibc and will not run on OpenWrt) and zashboard's `dist-cdn-fonts.zip`, checks
-all three SHA256 sums, verifies the ELF architecture (and static linkage for
-`sing-box`), bakes the cores and dashboard read-only, and records their
-versions in `sources.lock`. Use stable tags (no `Prerelease-Alpha`).
+glibc and will not run on OpenWrt), MetaCubeXD's `compressed-dist.tgz` release
+asset, and the Yacd-meta gh-pages commit archive from
+`https://github.com/MetaCubeX/Yacd-meta/archive/<commit>.zip`, checks all four
+SHA256 sums, verifies the ELF architecture (and static linkage for
+`sing-box`) plus the dashboard layouts/identities, bakes the cores and both
+dashboards read-only, and records the pins in `sources.lock`. Use stable
+releases (no `Prerelease-Alpha`).
+
+- **MetaCubeXD:** use the `compressed-dist.tgz` asset from
+  `https://github.com/MetaCubeX/metacubexd/releases/tag/<version>`; the bake
+  script checks that the built UI reports the same `appVersion` as the pin.
+- **Yacd-meta:** release tags are source-only; the built UI is on `gh-pages`.
+  Pin the current `gh-pages` commit and the SHA256 of its commit archive:
+
+  ```sh
+  YACD_META_COMMIT="$(git ls-remote https://github.com/MetaCubeX/Yacd-meta.git \
+      refs/heads/gh-pages | awk '{print $1}')"
+  curl -fsSL -o /tmp/yacd-meta.zip \
+      "https://github.com/MetaCubeX/Yacd-meta/archive/${YACD_META_COMMIT}.zip"
+  sha256sum /tmp/yacd-meta.zip
+  ```
+
+  The image's momo update URL (`external_control_ui_download_url`) stays on
+  Yacd-meta's `gh-pages` branch zip because that is the value momo's LuCI
+  preset uses; the baked UI itself is pinned to the commit above.
 
 ## Sysupgrade and overlay
 
@@ -408,12 +456,15 @@ With **Keep settings**:
   (subscriptions), `custom/` and `overwrite/` data, plus Momo's `profiles/`
   and `subscriptions/` (mirrored by `/lib/upgrade/keep.d/momo`).
 - Not preserved (recreated by the new image): the baked `clash_meta` and
-  `sing-box` cores, geodata, the baked zashboard UI at `/usr/share/momo/ui`,
+  `sing-box` cores, geodata, the pinned dashboards at
+  `/usr/share/openclash/ui/metacubexd` and `/usr/share/momo/ui`,
   `/etc/momo/run/`, `/etc/uci-defaults/`, and **any runtime `.apk` installs**
   (the APK `world` and `installed` DB also come from the new image). On a
-  keep-settings upgrade
-  `99-router-defaults` re-points `momo.mixin.external_control_ui_path` at the
-  new image's `/rom/usr/share/momo/ui` and removes any stale overlay dashboard.
+  keep-settings upgrade, `zzz-dashboard-defaults` sets
+  `momo.mixin.external_control_ui_path` / `external_control_ui_download_url`
+  to the new image's baked Yacd-meta and removes any stale overlay dashboard,
+  and resets a preserved `openclash.config.default_dashboard=zashboard` (or
+  empty/unknown value) to the baked `metacubexd`.
 - The APK/opkg change does not alter this: the package database lives in the
   rootfs and is replaced, while only `/etc/config` and the listed data survive.
 - The proxy mode is reset to Off by design.
@@ -422,16 +473,16 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
 
 - The built sysupgrade image (`kernel` + `squashfs` rootfs with both baked
   `clash_meta` and `sing-box` cores, geodata and both dashboards) is
-  ~60–64 MiB, leaving ~42–46 MiB raw UBI (`rootfs_data`) / ~37–40 MiB usable
+  ~58–63 MiB, leaving ~43–47 MiB raw UBI (`rootfs_data`) / ~38–41 MiB usable
   UBIFS overlay; `verify-manifest.sh` computes and reports exact numbers on
   every CI build.
 - Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
   first-run package data; `momo` adds only a few KiB of config/secret on first
   boot, and logs go to tmpfs under `/var/log/momo/`). The dashboards (momo
-  zashboard 5.2 MiB and OpenClash's 7.9 MiB, uncompressed) are **in the
-  squashfs**, not in the overlay; Momo's Update Dashboard fails trying to write
-  `/rom` and OpenClash's update script exits read-only, so neither adds a copy
-  either.
+  Yacd-meta 2.7 MiB and OpenClash MetaCubeXD 7.9 MiB, uncompressed, ~10.6 MiB
+  total; zashboard is no longer baked) are **in the squashfs**, not in the
+  overlay; Momo's Update Dashboard fails trying to write `/rom` and
+  OpenClash's update script exits read-only, so neither adds a copy either.
 - Unlike OpenClash's init script, `OpenWrt-momo` never runs `chown` or `chmod`
   on `/usr/bin/sing-box`, so the 83 MiB binary stays in read-only `/rom`
   (squashfs) and is never copied into the writable overlay.
@@ -469,13 +520,13 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
   stray `/sysupgrade.tgz` (the keep-settings archive) if an interrupted boot
   left one behind.
 - Both dashboards are **baked in the squashfs** and read-only at runtime: Momo
-  is served from `/rom/usr/share/momo/ui`, OpenClash from
-  `/rom/usr/share/openclash/ui` (see [Proxy](#proxy)). The overlay starts
-  without a multi-MiB dashboard download or copy-up, the first Momo start does
-  not need GitHub for its UI, and neither Update Dashboard button can write
-  into the overlay: Momo's update fails when it tries to write `/rom`, and
-  OpenClash's update script exits read-only (dashboard updates ship in a new
-  image).
+  (Yacd-meta) is served from `/rom/usr/share/momo/ui`, OpenClash (MetaCubeXD)
+  from `/rom/usr/share/openclash/ui/metacubexd` (see [Proxy](#proxy)). The
+  overlay starts without a multi-MiB dashboard download or copy-up, the first
+  Momo start does not need GitHub for its UI, and neither Update Dashboard
+  button can write into the overlay: Momo's update fails when it tries to
+  write `/rom`, and OpenClash's update script exits read-only (dashboard
+  updates ship in a new image after bumping the pins).
 
 Inspect the overlay:
 
@@ -553,11 +604,15 @@ How it behaves on this image (verified on a copy of the release rootfs with
 - **If master is broken:** find the last green lede commit and rerun with
   `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
   revisions from the last good release's `sources.lock`.
-- **Bump mihomo, sing-box or zashboard:** see [Pin a new mihomo, sing-box or zashboard version](#pin-a-new-mihomo-sing-box-or-zashboard-version).
+- **Bump mihomo, sing-box or a dashboard:** see [Pin a new mihomo, sing-box or dashboard version](#pin-a-new-mihomo-sing-box-or-dashboard-version).
 - **Upstream drifted (CI failed in a patch or `verify-precompile.sh`):** the
   log names the changed file/assumption. Update the corresponding patch/verifier
-  and re-run; do not bypass it with a flash from an older image. `verify-precompile`
-  guards the OpenClash/Momo bake decisions (see [Build](#build)).
+  and re-run; do not bypass it with a flash from an older image. In particular,
+  OpenClash's `default_dashboard`/download options, the package version check
+  (`EXPECTED_OC_VERSION`), momo's default dashboard path/URL/LuCI presets and
+  its Update/Open Dashboard rpcd contract are pinned contracts: if upstream
+  switches its default dashboard or changes that wiring, the run fails before
+  compile and asks for review (see [Build](#build)).
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the
   verifiers fail on missing/forbidden symbols. Runtime `.apk` installs are only
   for experiments; see [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget).
@@ -604,10 +659,24 @@ How it behaves on this image (verified on a copy of the release rootfs with
   in current images — both dashboards are baked read-only, Momo's update fails
   writing `/rom` (`momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`),
   and OpenClash's update script exits read-only (`external-ui=/rom/usr/share/openclash/ui`).
-  Bump `ZASHBOARD_VERSION` or the `luci` feed and rebuild to update. If the
-  overlay grows by several MiB under `/overlay/upper/usr/share/openclash/ui` or
+  Bump `METACUBEXD_VERSION`/`METACUBEXD_SHA256` or
+  `YACD_META_COMMIT`/`YACD_META_SHA256` and rebuild to update. If the overlay
+  grows by several MiB under `/overlay/upper/usr/share/openclash/ui` or
   `/overlay/upper/etc/momo/run/ui`, an old image or a bypassed patch let a
   dashboard copy up; reflash the fixed image.
+- **OpenClash shows a missing/blank panel after upgrading from an old image:**
+  a keep-settings upgrade preserves `/etc/config/openclash`; an old
+  `default_dashboard=zashboard` is migrated to `metacubexd` by
+  `zzz-dashboard-defaults`. Check with
+  `uci -q get openclash.config.default_dashboard` and
+  `ls /rom/usr/share/openclash/ui`; if an old image's config still says
+  `zashboard`, set it to `metacubexd` and restart OpenClash (or reflash the
+  current image). The old zashboard UI is intentionally not baked.
+- **Momo dashboard says "Clash API has not been configured":** the image does
+  not set `momo.mixin.external_control_api_listen`; set **API Listen** (e.g.
+  `0.0.0.0:9090`) in Momo → Mixin → External Control Config or in the selected
+  profile. Yacd-meta uses the YACD preset / `gh-pages` URL; its
+  Update Dashboard button still cannot write `/rom`.
 - **`apk` says the feed list is empty / `apk update` fails:** expected;
   `99-zz-immutable-apk` truncates `distfeeds.list`. Local installs still work:
   `apk add --no-network /tmp/pkg.apk` (see [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget)).
@@ -638,10 +707,9 @@ same repo files:
 2. From `openwrt/`: `./scripts/feeds update -a`;
    `../scripts/patch-momo-makefile.sh`; `./scripts/feeds update -i &&
    ./scripts/feeds install -a`; `../scripts/patch-openclash-init.sh`;
-   `../scripts/patch-openclash-dashboard.sh`.
+   `../scripts/patch-openclash-dashboard.sh`; `../scripts/patch-momo-dashboard.sh`.
 3. From `openwrt/`: bake the `mihomo` and static musl `sing-box` cores the same
-   way the workflow does, then bake the dashboard with
-   `ZASHBOARD_VERSION=... ZASHBOARD_SHA256=... ../scripts/bake-momo-dashboard.sh .`
+   way the workflow does, then bake the dashboards with the command below
    (pins below).
 4. From `openwrt/`: `cp ../configs/ax6000.seed .config && make defconfig`,
    `../scripts/verify-config.sh .config`, `../scripts/verify-precompile.sh .`,
@@ -651,11 +719,15 @@ same repo files:
 Host packages are listed in the workflow's “Install build dependencies” step.
 On a small VM use fewer jobs to avoid OOM during Ruby/host builds.
 
-The baked dashboard is fetched with the same pin as the workflow:
+The baked dashboards are fetched with the same pins as the workflow:
 
 ```sh
-ZASHBOARD_VERSION=v3.30.0 \
-ZASHBOARD_SHA256=eb701f407523740cd725d5e4e737af7965d4d812eb23fc34d065e0cd06b7366e \
+METACUBEXD_VERSION=v1.280.2 \
+METACUBEXD_SHA256=feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565 \
+	scripts/bake-openclash-dashboard.sh openwrt
+
+YACD_META_COMMIT=bb3e67021893ed91362770c43f8aa812429aa384 \
+YACD_META_SHA256=2b7bb77fd67461194c9cff93eaaeba5eef17b2097627a02244c82fa7905022c7 \
 	scripts/bake-momo-dashboard.sh openwrt
 ```
 
@@ -663,4 +735,4 @@ ZASHBOARD_SHA256=eb701f407523740cd725d5e4e737af7965d4d812eb23fc34d065e0cd06b7366
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
 nikkinikki-org/OpenWrt-momo, SagerNet/sing-box, vernesong/OpenClash,
-MetaCubeX/mihomo, Zephyruso/zashboard, openwrt/mt76.
+MetaCubeX/mihomo, MetaCubeX/metacubexd, MetaCubeX/Yacd-meta, openwrt/mt76.

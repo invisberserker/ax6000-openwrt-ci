@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Make OpenClash's baked dashboards read-only (served from /rom/usr/share/openclash/ui).
+# Make OpenClash serve only the pinned, baked MetaCubeXD build read-only from /rom,
+# and remove the feed-bundled dashboard snapshots (including zashboard).
 #
 # OpenClash's mihomo serves the Clash-API dashboard from `external-ui`. Upstream
-# sets that to /usr/share/openclash/ui (the writable merged overlay view) and
-# its Update Dashboard button writes new frontend files to the same path. Since
-# the dashboards are already baked in the squashfs, that write is an overlayfs
-# copy-up: the baked files remain hidden in /rom and a second 3.4-4.5 MiB copy
-# lands in /overlay/upper.
-#
-# This patch makes the baked copy the only copy:
+# sets that to /usr/share/openclash/ui (the writable merged overlay view), bundles
+# old metacubexd + zashboard snapshots in the feed source tree, and its Update
+# Dashboard button writes new frontend files to the same path. Since our image
+# bakes a pinned MetaCubeXD in the squashfs instead, upstream's bundled copies are
+# removed so only the pinned build is present. This patch makes that copy the only
+# copy:
+#   - root/usr/share/openclash/ui: remove the feed-bundled snapshots
 #   - yml_change.sh: external-ui -> /rom/usr/share/openclash/ui (read-only lower)
 #   - init.d/openclash: SAFE_PATHS includes /rom/usr/share/openclash so mihomo
 #     accepts the external-ui path outside its working directory
@@ -17,9 +18,13 @@
 #   - luci controller / uci-defaults: dashboard existence checks and delete /
 #     restore paths use /rom, so no operation can create overlay whiteouts or
 #     copy-ups under /usr/share/openclash/ui
+#   - guide.js: recommend MetaCubeXD instead of the archived zashboard
+#   - status.js: Copy Address fallback -> /ui/metacubexd/
+#   - settings.lua: drop the "Update Zashboard Version" row
 #
-# Dashboard updates are image rebuilds (the luci-app-openclash feed revision is
-# recorded in sources.lock). Revert this commit to restore upstream behaviour.
+# Dashboard updates are image rebuilds (the pinned dashboard version/SHA256 are
+# in the workflow env and recorded in sources.lock). Revert this commit to restore
+# upstream behaviour.
 #
 # Idempotent; fails fast if the feed files' structure changes.
 # Usage: scripts/patch-openclash-dashboard.sh [path-to-openwrt-tree]
@@ -32,6 +37,7 @@ FEEDS="$ROOT/feeds"
 python3 - "$FEEDS" <<'PY'
 import os
 import re
+import shutil
 import sys
 
 feeds = sys.argv[1]
@@ -48,6 +54,12 @@ TARGETS = {
         "/root/usr/lib/lua/luci/controller/openclash.lua",
     ),
     "uci_defaults": ("/root/etc/uci-defaults/luci-openclash",),
+    "guide": ("/root/www/luci-static/resources/openclash/js/guide.js",),
+    "status": ("/root/www/luci-static/resources/openclash/js/status.js",),
+    "settings": (
+        "/luasrc/model/cbi/openclash/settings.lua",
+        "/root/usr/lib/lua/luci/model/cbi/openclash/settings.lua",
+    ),
 }
 
 found = {key: [] for key in TARGETS}
@@ -68,6 +80,7 @@ for key, paths in found.items():
         )
 
 paths = {key: paths[0] for key, paths in found.items()}
+oc_pkg = paths["yml_change"][: -len("/root/usr/share/openclash/yml_change.sh")]
 changed = []
 
 
@@ -81,6 +94,16 @@ def write(path, text):
         fh.write(text)
     changed.append(path)
 
+
+# 0. Remove the feed-bundled dashboard snapshots. Our pinned MetaCubeXD is baked
+#    into files/usr/share/openclash/ui/metacubexd by bake-openclash-dashboard.sh.
+ui_dir = os.path.join(oc_pkg, "root/usr/share/openclash/ui")
+ui_existed = os.path.isdir(ui_dir)
+if ui_existed:
+    shutil.rmtree(ui_dir)
+    changed.append(ui_dir)
+if os.path.exists(ui_dir):
+    raise SystemExit(f"patch-openclash-dashboard: failed to remove bundled UI tree {ui_dir}")
 
 # 1. mihomo external-ui -> /rom lower.
 path = paths["yml_change"]
@@ -120,8 +143,8 @@ if marker not in text:
         "\n# " + marker + "\n"
         "# The dashboards are baked in the read-only squashfs and mihomo serves them from\n"
         "# /rom/usr/share/openclash/ui. A runtime update would copy a second 3-5 MiB\n"
-        "# dashboard into the overlay; rebuild the image (bump the luci-app-openclash feed)\n"
-        "# to update dashboards instead.\n"
+        "# dashboard into the overlay; rebuild the image (bump the MetaCubeXD pin in the\n"
+        "# workflow) to update dashboards instead.\n"
         'LOG_OUT "Control Panel【${1:-?} - ${2:-?}】is baked read-only in this image; rebuild the firmware to update."\n'
         "exit 1\n"
     )
@@ -154,11 +177,60 @@ if bare.search(text):
 if bare.search(text):
     raise SystemExit(f"patch-openclash-dashboard: verification failed for uci-defaults paths in {path}")
 
-for key in ("yml_change", "download", "init", "controller", "uci_defaults"):
+# 6. Onboarding tip: the archived zashboard is no longer baked/recommended.
+path = paths["guide"]
+text = read(path)
+old = "<%:Zashboard is the recommended one%>"
+new = "<%:MetaCubeXD is the recommended one%>"
+if old in text:
+    if text.count(old) != 1:
+        raise SystemExit(f"patch-openclash-dashboard: expected one {old!r} in {path}, found {text.count(old)}")
+    text = text.replace(old, new, 1)
+    write(path, text)
+if old in text or new not in text:
+    raise SystemExit(f"patch-openclash-dashboard: verification failed for guide recommendation in {path}")
+
+# 7. Copy Address fallback must point at the baked MetaCubeXD slot.
+path = paths["status"]
+text = read(path)
+old = "/ui/zashboard/#/"
+new = "/ui/metacubexd/#/"
+if old in text:
+    if text.count(old) != 2:
+        raise SystemExit(f"patch-openclash-dashboard: expected two {old!r} in {path}, found {text.count(old)}")
+    text = text.replace(old, new)
+    write(path, text)
+if old in text or new not in text:
+    raise SystemExit(f"patch-openclash-dashboard: verification failed for Copy Address fallback in {path}")
+
+# 8. Remove the "Update Zashboard Version" settings row; only MetaCubeXD is baked.
+path = paths["settings"]
+text = read(path)
+block = re.compile(
+    r'o = s:taboption\("dashboard", DummyValue, "Zashboard", translate\("Update Zashboard Version"\)\)\n'
+    r'o\.template="openclash/switch_dashboard"\n'
+    r'o\.rawhtml = true\n\n?'
+)
+if block.search(text):
+    block_matches = block.findall(text)
+    if len(block_matches) != 1:
+        raise SystemExit(f"patch-openclash-dashboard: expected one Zashboard settings block in {path}")
+    text = block.sub("", text, count=1)
+    write(path, text)
+if "Update Zashboard Version" in text or 'DummyValue, "Zashboard"' in text:
+    raise SystemExit(f"patch-openclash-dashboard: Zashboard settings row still present in {path}")
+if 'DummyValue, "Metacubexd"' not in text:
+    raise SystemExit(f"patch-openclash-dashboard: Metacubexd settings row missing in {path}")
+
+for key in ("yml_change", "download", "init", "controller", "uci_defaults", "guide", "status", "settings"):
     print(f"patch-openclash-dashboard: {key}: {paths[key]}")
+if ui_existed:
+    print(f"patch-openclash-dashboard: removed bundled UI tree: {ui_dir}")
+else:
+    print(f"patch-openclash-dashboard: bundled UI tree already absent: {ui_dir}")
 
 if changed:
-    print(f"patch-openclash-dashboard: patched {len(set(changed))} file(s)")
+    print(f"patch-openclash-dashboard: patched {len(set(changed))} path(s)")
 else:
     print("patch-openclash-dashboard: already patched")
 PY

@@ -248,8 +248,8 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fi
 	done
 
-	# Baked Momo dashboard (zashboard): served from /rom by
-	# momo.mixin.external_control_ui_path (set in etc/uci-defaults/99-router-defaults).
+	# Baked Momo dashboard (pinned Yacd-meta): served from /rom by
+	# momo.mixin.external_control_ui_path (set by etc/uci-defaults/zzz-dashboard-defaults).
 	dash_index="$(awk '$NF == "squashfs-root/usr/share/momo/ui/index.html" { print; exit }' "$SQFS_LIST")"
 	if [ -z "$dash_index" ]; then
 		echo "verify-manifest: missing baked /usr/share/momo/ui/index.html in squashfs" >&2
@@ -269,10 +269,50 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: missing baked /usr/share/momo/ui/assets/*.js in squashfs" >&2
 		fail=1
 	else
-		echo "verify-manifest: baked momo dashboard JS assets = $dash_js"
+		echo "verify-manifest: baked momo Yacd-meta JS assets = $dash_js"
 	fi
-	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F '/rom/usr/share/momo/ui' >/dev/null; then
-		echo "verify-manifest: 99-router-defaults does not point momo external_ui at /rom/usr/share/momo/ui" >&2
+	dash_css="$(awk '$NF ~ /^squashfs-root\/usr\/share\/momo\/ui\/assets\/.*\.css$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$dash_css" -lt 1 ]; then
+		echo "verify-manifest: missing baked /usr/share/momo/ui/assets/*.css in squashfs" >&2
+		fail=1
+	fi
+	dash_fonts="$(awk '$NF ~ /^squashfs-root\/usr\/share\/momo\/ui\/.*\.(woff2?|ttf)$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$dash_fonts" -lt 1 ]; then
+		echo "verify-manifest: baked momo Yacd-meta dashboard has no local fonts" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked momo Yacd-meta local font files = $dash_fonts"
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/momo/ui/index.html 2>/dev/null | grep -F '<title>yacd</title>' >/dev/null; then
+		echo "verify-manifest: baked momo UI is not Yacd-meta (index title changed)" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" usr/share/momo/ui/index.html 2>/dev/null | grep -qi 'zashboard'; then
+		echo "verify-manifest: baked momo UI still contains zashboard markup" >&2
+		fail=1
+	fi
+	if awk '$NF ~ /^squashfs-root\/usr\/share\/momo\/ui\/.*zashboard/ { found = 1 } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
+		echo "verify-manifest: zashboard files still present under /usr/share/momo/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/zzz-dashboard-defaults 2>/dev/null | grep -F "momo.mixin.external_control_ui_path='/rom/usr/share/momo/ui'" >/dev/null; then
+		echo "verify-manifest: zzz-dashboard-defaults does not point momo external_ui at /rom/usr/share/momo/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/zzz-dashboard-defaults 2>/dev/null | grep -F "momo.mixin.external_control_ui_download_url='https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip'" >/dev/null; then
+		echo "verify-manifest: zzz-dashboard-defaults does not set the Yacd-meta update URL" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F '/rom/usr/share/momo/ui' >/dev/null; then
+		echo "verify-manifest: 99-router-defaults still sets momo dashboard defaults (should be in zzz-dashboard-defaults)" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F "openclash.config.small_flash_memory='0'" >/dev/null; then
+		echo "verify-manifest: 99-router-defaults lost the OpenClash small_flash_memory=0 guard" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/config/momo 2>/dev/null | grep -F "option 'external_control_ui_path' '/rom/usr/share/momo/ui'" >/dev/null; then
+		echo "verify-manifest: /etc/config/momo default UI path is not the baked /rom path" >&2
 		fail=1
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-zz-immutable-apk 2>/dev/null | grep -F '/etc/apk/repositories.d/distfeeds.list' >/dev/null; then
@@ -280,18 +320,48 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fail=1
 	fi
 
-	# OpenClash baked dashboards are served from /rom and runtime updates are
-	# read-only (patch-openclash-dashboard.sh).
-	for dash in usr/share/openclash/ui/metacubexd/index.html usr/share/openclash/ui/zashboard/index.html; do
-		line="$(awk -v p="$dash" '$NF == "squashfs-root/" p { print; exit }' "$SQFS_LIST")"
-		if [ -z "$line" ]; then
-			echo "verify-manifest: missing baked /$dash in squashfs" >&2
+	# OpenClash serves the pinned MetaCubeXD from /rom; zashboard is not baked and
+	# runtime updates are read-only (patch-openclash-dashboard.sh).
+	oc_index="$(awk '$NF == "squashfs-root/usr/share/openclash/ui/metacubexd/index.html" { print; exit }' "$SQFS_LIST")"
+	if [ -z "$oc_index" ]; then
+		echo "verify-manifest: missing baked /usr/share/openclash/ui/metacubexd/index.html in squashfs" >&2
+		fail=1
+	else
+		oc_owner="$(echo "$oc_index" | awk '{ print $2 }')"
+		oc_bytes="$(echo "$oc_index" | awk '{ print $3 }')"
+		if [ "$oc_owner" != "root/root" ] || [ "$oc_bytes" -lt 100 ]; then
+			echo "verify-manifest: bad baked OpenClash dashboard index: $oc_index" >&2
 			fail=1
 		else
-			printf 'verify-manifest: baked /%s = %s bytes, %s\n' "$dash" \
-				"$(echo "$line" | awk '{ print $3 }')" "$(echo "$line" | awk '{ print $2 }')"
+			printf 'verify-manifest: baked /usr/share/openclash/ui/metacubexd/index.html = %s bytes, %s\n' "$oc_bytes" "$oc_owner"
 		fi
-	done
+	fi
+	oc_js="$(awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/metacubexd\/_nuxt\/.*\.js$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$oc_js" -lt 1 ]; then
+		echo "verify-manifest: missing baked /usr/share/openclash/ui/metacubexd/_nuxt/*.js in squashfs" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked OpenClash MetaCubeXD JS assets = $oc_js"
+	fi
+	oc_fonts="$(awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/metacubexd\/.*\.(woff2?|ttf)$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$oc_fonts" -lt 1 ]; then
+		echo "verify-manifest: baked OpenClash MetaCubeXD dashboard has no local fonts" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked OpenClash MetaCubeXD local font files = $oc_fonts"
+	fi
+	if awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/zashboard(\/|$)/ { found = 1 } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
+		echo "verify-manifest: zashboard files still present under /usr/share/openclash/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/ui/metacubexd/index.html 2>/dev/null | grep -F '<title>MetaCubeXD</title>' >/dev/null; then
+		echo "verify-manifest: baked OpenClash UI is not MetaCubeXD (index title changed)" >&2
+		fail=1
+	fi
+	if awk '{ p = $NF; sub(/\/$/, "", p); if (p ~ /^squashfs-root\/usr\/share\/openclash\/ui\/[^/]+$/ && p !~ /\/ui\/metacubexd$/) { found = 1 } } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
+		echo "verify-manifest: unexpected dashboard directory under /usr/share/openclash/ui" >&2
+		fail=1
+	fi
 	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/yml_change.sh 2>/dev/null | grep -F "Value['external-ui'] = '/rom/usr/share/openclash/ui'" >/dev/null; then
 		echo "verify-manifest: OpenClash yml_change.sh does not serve external-ui from /rom" >&2
 		fail=1
@@ -308,6 +378,31 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: OpenClash LuCI controller still references /usr/share/openclash/ui" >&2
 		fail=1
 	fi
+	if ! unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/guide.js 2>/dev/null | grep -F 'MetaCubeXD is the recommended one' >/dev/null; then
+		echo "verify-manifest: OpenClash guide.js does not recommend MetaCubeXD" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/guide.js 2>/dev/null | grep -F 'Zashboard is the recommended one' >/dev/null; then
+		echo "verify-manifest: OpenClash guide.js still recommends zashboard" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/status.js 2>/dev/null | grep -F '/ui/zashboard/' >/dev/null; then
+		echo "verify-manifest: OpenClash status.js still has a zashboard Copy Address fallback" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" usr/lib/lua/luci/model/cbi/openclash/settings.lua 2>/dev/null | grep -F 'Update Zashboard Version' >/dev/null; then
+		echo "verify-manifest: OpenClash settings.lua still offers the Zashboard update row" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/config/openclash 2>/dev/null | grep -F "option default_dashboard 'metacubexd'" >/dev/null; then
+		echo "verify-manifest: /etc/config/openclash default_dashboard is not metacubexd" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/zzz-dashboard-defaults 2>/dev/null | grep -F "openclash.config.default_dashboard='metacubexd'" >/dev/null; then
+		echo "verify-manifest: zzz-dashboard-defaults does not migrate OpenClash to metacubexd" >&2
+		fail=1
+	fi
+
 fi
 
 # Convenience checksum file for the artifact/release.
