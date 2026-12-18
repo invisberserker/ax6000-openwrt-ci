@@ -337,7 +337,7 @@ Edit `.github/workflows/openwrt-build-momo.yml`:
 env:
   MIHOMO_VERSION: v1.19.35
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
-  SING_BOX_VERSION: 1.14.9
+  SING_BOX_VERSION: 1.14.10
   SING_BOX_SHA256: <sha256 of sing-box-<version>-linux-arm64-musl.tar.gz>
   ZASHBOARD_VERSION: v3.30.0
   ZASHBOARD_SHA256: <sha256 of dist-cdn-fonts.zip>
