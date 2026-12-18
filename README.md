@@ -297,9 +297,21 @@ a whitelist of LAN devices:
    `sing-box` would take over all router/LAN traffic globally and bypass Momo's
    per-device ACLs.
 2. **Keep a `direct` `dns-in` inbound** matching `momo.core.dns_inbound_tag`
-   (default `dns-in`, e.g. `listen_port: 1053`) with `{ "inbound": "dns-in",
-   "action": "hijack-dns" }` in `route.rules`. `momo` does not modify
+   (default `dns-in`, e.g. `"listen": "::", "listen_port": 1053`) with
+   `{ "inbound": "dns-in", "action": "hijack-dns" }` near the top of
+   `route.rules` (before the `ip_is_private` rule). `momo` does not modify
    `dnsmasq`; instead it redirects port 53 in `lan_dns_hijack` per ACL rule.
+   The `"listen"` is not optional: sing-box defaults an omitted `listen` to
+   `127.0.0.1`, while nftables `redirect to :5553` in `prerouting` rewrites LAN
+   packets to the router's **LAN IP**, so a loopback-only `dns-in` never sees
+   LAN queries. A `direct` inbound exposes the redirected destination port
+   (5553), not 53, and nothing is sniffed on `dns-in`, so a `port: 53` /
+   `protocol: dns` rule does not match it either — match it by inbound tag.
+   If the profile also carries `redirect-in` / `tproxy-in` inbounds for mode
+   switches, type them `redirect` / `tproxy` and give them the same non-loopback
+   `listen`; `momo` requires those types when those modes are selected. If you
+   use the optional Fake-IP Ping hijack, align the fake-IP DNS server tag with
+   `momo.core.fake_ip_dns_server_tag` (default `fake-ip-dns-server`).
 3. **Whitelist LAN devices in Momo → Proxy Config → LAN Proxy → Access Control:**
    disable or delete the default catch-all rule (`dns=1, proxy=1` with no
    IP/MAC), and add an enabled rule listing only the whitelisted device MACs
@@ -410,6 +422,15 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   Start Log, or Momo → Log → App Log / Core Log); for Momo TUN profiles ensure
   `dns-in` and `tun-in` tags match Momo → Core settings and `auto_route` is
   `false`.
+- **Momo TUN core runs and logs refresh, but no sites load:** check
+  `/var/log/momo/app.log` for `Check` / `Test` / `TUN device is online` /
+  `Hijack successful`, and `netstat -lntup | grep 5553` — it must not show
+  `127.0.0.1:5553` (see step 2 above: `dns-in` needs `"listen": "::"` and an
+  `inbound: dns-in -> hijack-dns` rule). `nft list chain inet momo
+  lan_dns_hijack` / `lan_tun` counters should move while browsing; a silent
+  hijack (`Hijack failed`) or `tun0` timeout leaves the core running with no
+  rules. Start momo from **Services → Proxy Switch** so flow offload is off and
+  OpenClash is stopped.
 - **5 GHz stays at 80/20 MHz:** `logread | grep wifi-width`; check
   `iw reg get` and `iw phy`; the channel must be a fixed 1..100 for 160 MHz.
 - **A Wi-Fi width change rolls back:** apply from a wired client; LuCI's
