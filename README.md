@@ -41,7 +41,7 @@ accident:
 | Cores, geodata and dashboards baked read-only | The 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and both dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Baked and served from `/rom`; Update Dashboard cannot write there, so it cannot create a second copy. |
 | Upstream drift fails CI **before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors; `scripts/verify-precompile.sh` checks OpenClash/Momo Makefiles, momo mixin/init wiring, default dashboard and update paths before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
-| LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
+| LuCI kept English-only (no translation packages selected) | No translation requirement; `default-settings` would otherwise select `LUCI_LANG_zh_Hans` and auto-pull zh-cn packs. `patch-default-settings.sh` drops the language deps/catalog, first boot pins `lang=en` + clears `luci.languages`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. See [Proxy](#proxy) for the momo `po` / OpenClash `.lmo` nuance. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
 | “Keep settings” preserves `/etc/config/` and listed user data, not baked files or runtime `.apk`s | The ~55 MiB `clash_meta` core + geodata, ~83 MiB `sing-box` binary and runtime packages live in the rootfs/overlay, not the keep list; backing them up bloats the archive and can fail the restore. Only config, SSH keys, OpenClash `config/`+`custom/`+`overwrite/` and Momo profiles/subscriptions survive. |
 
@@ -295,6 +295,15 @@ toggles are fine, but run the switch again afterwards to reconcile.
 Both proxy LuCI pages are English-source and render in English on this
 English-only image. A few hardcoded Chinese strings remain inside the upstream
 OpenClash package (example placeholders/YAML template comments).
+
+“English-only” is about LuCI's active language and selected translation
+packages, not a claim that every upstream byte is ASCII. OpenClash's main
+package bundles `openclash.zh-cn.lmo` plus some hardcoded Chinese strings;
+momo's LuCI JS/ucode is English/ASCII, but upstream now includes
+`po/zh_Hans/momo.po` (defined as the hidden, unselected `luci-i18n-momo-zh-cn`
+package). `99-router-defaults` sets `luci.main.lang=en` and deletes
+`luci.languages`; `verify-config.sh` / `verify-manifest.sh` reject selected
+`LUCI_LANG_*` / `luci-i18n-*` packages.
 
 - **OpenClash / mihomo:** the core is baked read-only at
   `/etc/openclash/core/clash_meta` together with geodata and default providers.
