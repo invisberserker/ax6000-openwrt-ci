@@ -7,8 +7,11 @@ default kernel (6.18), firewall4/nftables and the APK package manager
 (`apk-openssl`).
 
 The image is static: every package is baked into the read-only squashfs and
-remote APK feeds are cleared on first boot. To change packages, rebuild — do
-not install at runtime.
+remote APK feeds are cleared on first boot. For permanent changes, edit
+`configs/ax6000.seed` and rebuild. Root can still install a local `.apk` from
+`/tmp` at runtime — no feed is needed — but it consumes the UBIFS overlay and
+does not survive a keep-settings sysupgrade (see
+[Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget)).
 
 Two proxy stacks are baked in, but **neither starts until you pick one**:
 
@@ -34,11 +37,13 @@ accident:
 | **BBR + fq** enabled | Improves TCP that the router terminates itself (proxy upstream legs, downloads, DNS/TCP). Forwarded NAT traffic and Wi-Fi airtime are unaffected. |
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
-| Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
+| Remote APK feed lists cleared; local `.apk` still allowed | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk update`/`apk upgrade` cannot pull packages built for another snapshot/kernel ABI. This is policy, not a lock: local `apk add --no-network /tmp/pkg.apk` works (tested), writes the overlay and is lost on sysupgrade. See [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget). |
+| Cores, geodata and dashboards baked read-only | The 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and both dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Baked and served from `/rom`; Update Dashboard cannot write there, so it cannot create a second copy. |
+| Upstream drift fails CI **before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors; `scripts/verify-precompile.sh` checks OpenClash/Momo Makefiles, momo mixin/init wiring, default dashboard and update paths before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
-| “Keep settings” preserves `/etc/config/`, not the baked proxy cores | The ~55 MiB `clash_meta` core + geodata and ~83 MiB `sing-box` binary come from the new image; backing them up bloats the overlay and can fail the restore. |
+| “Keep settings” preserves `/etc/config/` and listed user data, not baked files or runtime `.apk`s | The ~55 MiB `clash_meta` core + geodata, ~83 MiB `sing-box` binary and runtime packages live in the rootfs/overlay, not the keep list; backing them up bloats the archive and can fail the restore. Only config, SSH keys, OpenClash `config/`+`custom/`+`overwrite/` and Momo profiles/subscriptions survive. |
 
 Opinionated defaults (hostname, SSID, timezone, LAN subnet, initial root
 password) are seeded by `scripts/patch-default-settings.sh`. They are a matter
@@ -74,10 +79,29 @@ Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**.
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
   English-only LuCI, `momo/Makefile` `+sing-box` removal, OpenClash core-chown
   guard, OpenClash read-only-dashboard guard), bakes the pinned `mihomo` and
-  static musl `sing-box` cores plus the pinned zashboard UI, records the exact
+  static musl `sing-box` cores plus the pinned zashboard UI, runs
+  `scripts/verify-precompile.sh` before `make download`, records the exact
   lede/feed/repo/core/dashboard revisions and package manager in
   `sources.lock`, and fails on a missing/forbidden package, over-size image,
   missing baked core/dashboard, or mismatched sysupgrade `BOARD`.
+- **Fail-fast checks, in order** (so an upstream Makefile/logic change shows
+  up as a red run instead of a flashable broken image):
+  1. `patch-momo-makefile.sh`, `patch-openclash-init.sh`,
+     `patch-openclash-dashboard.sh` abort if their exact expected
+     files/lines/anchors are gone.
+  2. `scripts/verify-precompile.sh` runs after feeds, patches and baking and
+     before `make download`: OpenClash rootfs copy recipe, baked UI dirs and
+     `default_dashboard`, `/rom` `external-ui`, `SAFE_PATHS`, read-only update
+     guard/paths, no new bare `/usr/share/openclash/ui` writer or dashboard
+     shell script; momo Makefile install recipes, `mixin.uc` `external_ui` /
+     `external_controller` mapping and merge order, `core_only` mixin
+     invocation, `momo.conf` mixin section, no new option writer/path; baked
+     momo UI and UCI defaults; APK feed-clear policy.
+  3. `make defconfig` + `verify-config.sh` enforce target/package invariants
+     (APK-only, required/forbidden packages, no translation catalogs).
+  4. `verify-manifest.sh` checks the built squashfs (cores, dashboards,
+     patched scripts), UBI size/headroom and sysupgrade `BOARD`.
+  `verify-precompile.log` is uploaded with the artifacts and failure logs.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
@@ -282,9 +306,9 @@ OpenClash package (example placeholders/YAML template comments).
   `/usr/share/openclash/ui`; `scripts/patch-openclash-dashboard.sh` points
   mihomo's `external-ui` at `/rom/usr/share/openclash/ui`, adds
   `/rom/usr/share/openclash` to the core's `SAFE_PATHS`, and turns the
-  dashboard update button / delete / restore paths into read-only no-ops, so a
-  click cannot copy a second 3–5 MiB dashboard into the overlay. Update
-  dashboards by bumping the `luci` feed and rebuilding.
+  dashboard update/delete/restore paths read-only (the update script exits
+  before downloading), so a click cannot copy a second 3–5 MiB dashboard into
+  the overlay. Update dashboards by bumping the `luci` feed and rebuilding.
 - **Momo / sing-box:** the static musl `sing-box` binary is baked read-only
   at `/usr/bin/sing-box`, and `momo`'s `Makefile` is patched at build time
   (`scripts/patch-momo-makefile.sh`) to drop the `+sing-box` package
@@ -296,8 +320,9 @@ OpenClash package (example placeholders/YAML template comments).
   `scripts/bake-momo-dashboard.sh`); `99-router-defaults` sets
   `momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`, so the UI is
   served from the squashfs instead of being downloaded into
-  `/etc/momo/run/ui` on the overlay, and "Update Dashboard" fails read-only
-  (no lower+upper duplicate). Bump the pin and rebuild to update it.
+  `/etc/momo/run/ui` on the overlay. Momo's Update Dashboard still tries its
+  download but fails when writing `/rom` (no lower+upper duplicate); bump the
+  pin and rebuild to update it.
 
 ### Momo TUN mode + LAN device whitelisting
 
@@ -370,7 +395,9 @@ With **Keep settings**:
   and `subscriptions/` (mirrored by `/lib/upgrade/keep.d/momo`).
 - Not preserved (recreated by the new image): the baked `clash_meta` and
   `sing-box` cores, geodata, the baked zashboard UI at `/usr/share/momo/ui`,
-  `/etc/momo/run/`, and `/etc/uci-defaults/`. On a keep-settings upgrade
+  `/etc/momo/run/`, `/etc/uci-defaults/`, and **any runtime `.apk` installs**
+  (the APK `world` and `installed` DB also come from the new image). On a
+  keep-settings upgrade
   `99-router-defaults` re-points `momo.mixin.external_control_ui_path` at the
   new image's `/rom/usr/share/momo/ui` and removes any stale overlay dashboard.
 - The APK/opkg change does not alter this: the package database lives in the
@@ -385,11 +412,12 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
   UBIFS overlay; `verify-manifest.sh` computes and reports exact numbers on
   every CI build.
 - Baseline after a clean boot is ~1–3 MiB (generated configs, host keys,
-  first-run package data; `momo` adds < 10 KiB on first boot and writes runtime
-  logs to tmpfs under `/var/log/momo/`). The dashboards (momo zashboard
-  5.2 MiB and OpenClash's 7.9 MiB, uncompressed) are **in the squashfs**, not
-  in the overlay; on current images the Update Dashboard buttons are read-only
-  no-ops, so clicking them adds nothing to the overlay either.
+  first-run package data; `momo` adds only a few KiB of config/secret on first
+  boot, and logs go to tmpfs under `/var/log/momo/`). The dashboards (momo
+  zashboard 5.2 MiB and OpenClash's 7.9 MiB, uncompressed) are **in the
+  squashfs**, not in the overlay; Momo's Update Dashboard fails trying to write
+  `/rom` and OpenClash's update script exits read-only, so neither adds a copy
+  either.
 - Unlike OpenClash's init script, `OpenWrt-momo` never runs `chown` or `chmod`
   on `/usr/bin/sing-box`, so the 83 MiB binary stays in read-only `/rom`
   (squashfs) and is never copied into the writable overlay.
@@ -399,6 +427,17 @@ Overlay and UBI layout notes (128 MB NAND, 110 MiB custom U-Boot UBI / ~106 MiB 
   typically a few MiB (the imported config's YAML rule providers are the
   biggest item; binary `.mrs` providers are much smaller than YAML). The
   baked dashboards add 0 because they are served read-only from `/rom`.
+- Momo's runtime state lives under `/etc/momo/`: `profiles/` and
+  `subscriptions/` (small, kept across sysupgrade) and `run/` (`config.json`
+  ~30 KiB; `cache.db` for DNS/fake-IP/RDRC cache — ~2 MiB in the audited run
+  with `store_dns`/`cache_store_rdrc` on). Set `experimental.cache_file.store_dns`
+  to `false` and `momo.mixin.cache_store_rdrc=0` if you want a smaller cache;
+  keep `cache_store_fakeip=1` to preserve fake-IP mappings across restarts.
+- OpenClash's first-boot uci-defaults also copies already-baked
+  `oc-cn-domain.mrs` (~544 KiB) and the china IP sets (~132 KiB) into
+  `/usr/share/openclash/backup` (~772 KiB apparent); that backup is used by
+  LuCI's restore-default actions, not a core copy. Remove that directory (or
+  the files you don't restore) if you never use restore-defaults.
 - OpenClash's init unconditionally `chown`s the baked core. On squashfs that
   makes overlayfs copy the whole 54.7 MiB core into the overlay on the first
   start (UBIFS compresses it to ~20-28 MiB, most of the volume).
@@ -431,6 +470,68 @@ df -h /overlay
 du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 ```
 
+## Runtime APK installs and overlay budget
+
+`99-zz-immutable-apk` clears the **remote feed lists**; it does not remove the
+APK tool or lock the filesystem. Root can install local `.apk` files without a
+feed, which is why the overlay size matters:
+
+```sh
+# .apk must be for aarch64_cortex-a53 (and module packages for this kernel).
+# Keep the archive on /tmp (tmpfs) so only installed files stay in the overlay.
+scp nano-9.3-r1.apk root@192.168.111.1:/tmp/
+ssh root@192.168.111.1 'apk add --no-network /tmp/nano-9.3-r1.apk'
+
+# Dependencies already in the image resolve normally. If one is missing, pass
+# every needed .apk in the same transaction (or install deps first):
+apk add --no-network /tmp/foo.apk /tmp/libfoo.apk
+
+# Unsigned/local-built package: only if you trust it, bypass signature checks:
+apk add --allow-untrusted --no-network /tmp/foo.apk
+
+apk list --installed nano    # apk info nano / apk del nano
+apk del nano
+```
+
+How it behaves on this image (verified on a copy of the release rootfs with
+`distfeeds.list` emptied):
+
+- **No feed needed.** `apk add --no-network /tmp/nano.apk` installed a mirror
+  package (signed by a key already in `/etc/apk/keys`) without `apk update`,
+  `--allow-untrusted` or `--force-non-repository`. `apk del nano` removed it.
+  Missing dependencies fail fast (`unable to select packages: libstdcpp6 (no
+  such package)`), so pass the dependency `.apk`s as well.
+- **No “lost on reboot” refusal on this root.** The
+  `non-repository package ... would be lost on next reboot` check applies when
+  the root is tmpfs (initramfs). Here `/` is overlayfs on UBIFS, which APK
+  treats as permanent; a local install persists across reboots. Use
+  `--force-non-repository` only for throwaway tmpfs roots, never here.
+- **Architecture/ABI limits.** Packages must be `aarch64_cortex-a53` (musl).
+  Kernel modules must match the exact baked kernel (`uname -r`); packages built
+  from another lede/OpenWrt snapshot can fail dependency checks or load with a
+  vermagic mismatch. The mirror feed list is from an older snapshot than this
+  image, so restoring it and running `apk upgrade` is not a safe update path;
+  local `.apk`s built from the same lede tree/config are the reliable route.
+- **It all lands in the overlay.** APK copies up its lower DB files on first
+  use — `/lib/apk/db/installed` (~241 KiB), `scripts.tar.gz` (~22 KiB),
+  `/etc/apk/world` (~3.6 KiB) — then writes each installed file and
+  `/lib/apk/packages/<pkg>.list` under `/overlay/upper`. A tiny `nano` install
+  (78 KiB `.apk`, 148 KiB installed) adds ~0.4 MiB apparent through the DB
+  copy-ups; after UBIFS compression it is smaller, but bigger binaries, fonts
+  or kernel modules dominate quickly. The reference router had **8.4 MiB used
+  of 36.6 MiB** with both proxies started (26+ MiB free); runtime packages
+  compete with OpenClash rule/proxy providers, caches and configs for that
+  budget.
+- **Survives reboot, not sysupgrade.** Keep-settings replaces the rootfs and
+  restores only `/etc/config/`, keys and the explicit keep list; runtime
+  packages, their files and the APK DB are recreated from the new image. Build
+  packages into `configs/ax6000.seed` for permanent changes.
+- **Remote feeds are policy, not security.** The image copy of
+  `/etc/apk/repositories.d/distfeeds.list` still exists in `/rom`; root can
+  write URLs back and run `apk update`. That is deliberately unsupported: feed
+  snapshots drift from the baked kernel/ABI. Check overlay use with
+  `df -h /overlay` and `du -xhd1 /overlay/upper | sort -n | tail`.
+
 ## Maintenance
 
 - **Update firmware:** run the workflow again. It follows lede master and feed
@@ -439,8 +540,13 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
   revisions from the last good release's `sources.lock`.
 - **Bump mihomo, sing-box or zashboard:** see [Pin a new mihomo, sing-box or zashboard version](#pin-a-new-mihomo-sing-box-or-zashboard-version).
+- **Upstream drifted (CI failed in a patch or `verify-precompile.sh`):** the
+  log names the changed file/assumption. Update the corresponding patch/verifier
+  and re-run; do not bypass it with a flash from an older image. `verify-precompile`
+  guards the OpenClash/Momo bake decisions (see [Build](#build)).
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the
-  verifiers fail on missing/forbidden symbols.
+  verifiers fail on missing/forbidden symbols. Runtime `.apk` installs are only
+  for experiments; see [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget).
 - **Known-good rollback:** keep the last release image and its `sources.lock`.
 - **Host-tools race:** lede's `tools/Makefile` doesn't declare that the
   CMake-based `dwarves` host tool depends on `cmake`, so a clean parallel build
@@ -484,27 +590,52 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   in current images — both dashboards are baked read-only, Momo's update fails
   writing `/rom` (`momo.mixin.external_control_ui_path=/rom/usr/share/momo/ui`),
   and OpenClash's update script exits read-only (`external-ui=/rom/usr/share/openclash/ui`).
-  Bump `ZASHBOARD_VERSION` or the `luci` feed and rebuild to update. If the overlay grows by several MiB under
-  `/overlay/upper/usr/share/openclash/ui` or `/overlay/upper/etc/momo/run/ui`,
-  an old image or a bypassed patch let a dashboard copy up; reflash the fixed
-  image.
-- **Build fails:** read `build.log`; the parsers and patch scripts print the
-  file/line they expected. `sysupgrade -T` rejection means a profile mismatch.
+  Bump `ZASHBOARD_VERSION` or the `luci` feed and rebuild to update. If the
+  overlay grows by several MiB under `/overlay/upper/usr/share/openclash/ui` or
+  `/overlay/upper/etc/momo/run/ui`, an old image or a bypassed patch let a
+  dashboard copy up; reflash the fixed image.
+- **`apk` says the feed list is empty / `apk update` fails:** expected;
+  `99-zz-immutable-apk` truncates `distfeeds.list`. Local installs still work:
+  `apk add --no-network /tmp/pkg.apk` (see [Runtime APK installs and overlay budget](#runtime-apk-installs-and-overlay-budget)).
+- **`apk add` says `unable to select packages`:** a dependency is not in the
+  image. Put the dependency `.apk`s on `/tmp` and pass them all in one
+  `apk add --no-network /tmp/pkg.apk /tmp/libdep.apk`. `UNTRUSTED signature`
+  means the package is not signed by a key in `/etc/apk/keys`; use
+  `--allow-untrusted` only for a package you built/trust.
+- **`apk` warns a non-repository package is “lost on next reboot”:** that check
+  is for a tmpfs root; on this overlay/UBIFS image the install persists. Use
+  `--force-non-repository` only on throwaway tmpfs roots. Do not enable an APK
+  cache under `/var/cache/apk` (`/var` is tmpfs here); keep local `.apk` files
+  on `/tmp` and remove them after install.
+- **Build fails:** read `build.log`; patch/verifier scripts print the file and
+  assumption they expected. A `verify-precompile` failure is in
+  `verify-precompile.log` and happens before compile/download; `sysupgrade -T`
+  rejection means a profile mismatch.
 
 ## Local build
 
 The GitHub workflow is the authoritative recipe. A rough manual build uses the
-same repo files: clone lede, run `scripts/patch-default-settings.sh` and
-`scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
-feeds, run `scripts/patch-momo-makefile.sh`, `./scripts/feeds update -i` and
-`./scripts/feeds install -a`, run `scripts/patch-openclash-init.sh` and
-`scripts/patch-openclash-dashboard.sh`, bake the `mihomo` and static musl
-`sing-box` cores the same way the workflow does, bake the dashboard with
-`scripts/bake-momo-dashboard.sh` (pins below), then `make defconfig`,
-`make download`, `make -j$(nproc)` and
-`scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
-listed in the workflow's “Install build dependencies” step. On a small VM use
-fewer jobs to avoid OOM during Ruby/host builds.
+same repo files:
+
+1. From the repo root: clone lede to `openwrt/`, run
+   `scripts/patch-lede-tools.sh openwrt` and
+   `scripts/patch-default-settings.sh openwrt`, copy `files/.` to
+   `openwrt/files/` and `configs/feeds.conf` to `openwrt/feeds.conf`.
+2. From `openwrt/`: `./scripts/feeds update -a`;
+   `../scripts/patch-momo-makefile.sh`; `./scripts/feeds update -i &&
+   ./scripts/feeds install -a`; `../scripts/patch-openclash-init.sh`;
+   `../scripts/patch-openclash-dashboard.sh`.
+3. From `openwrt/`: bake the `mihomo` and static musl `sing-box` cores the same
+   way the workflow does, then bake the dashboard with
+   `ZASHBOARD_VERSION=... ZASHBOARD_SHA256=... ../scripts/bake-momo-dashboard.sh .`
+   (pins below).
+4. From `openwrt/`: `cp ../configs/ax6000.seed .config && make defconfig`,
+   `../scripts/verify-config.sh .config`, `../scripts/verify-precompile.sh .`,
+   then `make download`, `make -j$(nproc)` and
+   `../scripts/verify-manifest.sh bin/targets/mediatek/filogic`.
+
+Host packages are listed in the workflow's “Install build dependencies” step.
+On a small VM use fewer jobs to avoid OOM during Ruby/host builds.
 
 The baked dashboard is fetched with the same pin as the workflow:
 
