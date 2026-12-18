@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Point momo's dashboard defaults at the baked, pinned Yacd-meta UI.
+# Point momo's dashboard defaults at the baked Yacd-meta UI.
 #
 # momo ships defaults for zashboard (external_control_ui_path='ui',
 # external_control_ui_download_url=.../Zephyruso/zashboard/...). This image

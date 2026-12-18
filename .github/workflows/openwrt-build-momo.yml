@@ -23,14 +23,6 @@ env:
   MIHOMO_SHA256: c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
   SING_BOX_VERSION: 1.14.10
   SING_BOX_SHA256: a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1
-  # Dashboard pins: refresh these from upstream before each run; see README
-  # "Dashboard pins". Yacd-meta is built from its release-tag source archive.
-  METACUBEXD_VERSION: v1.280.2
-  METACUBEXD_SHA256: feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
-  YACD_META_VERSION: v0.9.0
-  YACD_META_COMMIT: aa14bc21bf8e270a5db94a17bfa400aa9e0e3edd
-  YACD_META_SHA256: a72faef3b1d2630008e601f428191ae579daebd89ba94b42c0b5c4e8a6991b7b
-  YACD_META_BUN_VERSION: 1.4.4
 
 permissions:
   contents: write
@@ -177,13 +169,13 @@ jobs:
           set -euo pipefail
           ../scripts/patch-openclash-init.sh
 
-      - name: Patch OpenClash dashboards (pinned MetaCubeXD, read-only /rom)
+      - name: Patch OpenClash dashboards (MetaCubeXD, read-only /rom)
         working-directory: openwrt
         run: |
           set -euo pipefail
           ../scripts/patch-openclash-dashboard.sh
 
-      - name: Patch Momo dashboard defaults (pinned Yacd-meta)
+      - name: Patch Momo dashboard defaults (Yacd-meta)
         working-directory: openwrt
         run: |
           set -euo pipefail
@@ -223,24 +215,22 @@ jobs:
           ls -lh files/usr/bin/sing-box
           echo "- sing-box v${SING_BOX_VERSION} (static musl) baked at /usr/bin/sing-box" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Bake OpenClash dashboard (MetaCubeXD)
+      - name: Bake OpenClash dashboard (latest MetaCubeXD release)
         working-directory: openwrt
         run: |
           set -euo pipefail
           ../scripts/bake-openclash-dashboard.sh .
-          echo "- MetaCubeXD ${METACUBEXD_VERSION} pinned and baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
+          mc_ver="$(sed -n 's/^version=//p' metacubexd.pin)"
+          echo "- MetaCubeXD ${mc_ver} (latest at build time) baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Setup Bun (Yacd-meta build)
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.YACD_META_BUN_VERSION }}
-
-      - name: Bake Momo dashboard (Yacd-meta)
+      - name: Bake Momo dashboard (latest Yacd-meta release, built from source)
         working-directory: openwrt
         run: |
           set -euo pipefail
           ../scripts/bake-momo-dashboard.sh .
-          echo "- Yacd-meta ${YACD_META_VERSION} (${YACD_META_COMMIT:0:12}) built from pinned source and baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
+          ym_ver="$(sed -n 's/^version=//p' yacd-meta.pin)"
+          ym_commit="$(sed -n 's/^commit=//p' yacd-meta.pin)"
+          echo "- Yacd-meta ${ym_ver} (${ym_commit:0:12}, latest at build time) built from source and baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify upstream contracts and baked dashboards (pre-compile)
         working-directory: openwrt
@@ -278,13 +268,15 @@ jobs:
             echo "mihomo_sha256=${MIHOMO_SHA256}"
             echo "sing_box_version=${SING_BOX_VERSION}"
             echo "sing_box_sha256=${SING_BOX_SHA256}"
-            echo "metacubexd_version=${METACUBEXD_VERSION}"
-            echo "metacubexd_sha256=${METACUBEXD_SHA256}"
-            echo "yacd_meta_version=${YACD_META_VERSION}"
-            echo "yacd_meta_commit=${YACD_META_COMMIT}"
-            echo "yacd_meta_source_sha256=${YACD_META_SHA256}"
-            echo "yacd_meta_bun_version=${YACD_META_BUN_VERSION}"
-            echo "yacd_meta_bundle_sha256=$(cat openwrt/yacd-meta.bundle.sha256)"
+            echo "metacubexd_version=$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_sha256=$(sed -n 's/^sha256=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_url=$(sed -n 's/^url=//p' openwrt/metacubexd.pin)"
+            echo "yacd_meta_version=$(sed -n 's/^version=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_commit=$(sed -n 's/^commit=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_source_sha256=$(sed -n 's/^source_sha256=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_bun_version=$(sed -n 's/^bun_version=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_bundle_sha256=$(sed -n 's/^bundle_sha256=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_url=$(sed -n 's/^url=//p' openwrt/yacd-meta.pin)"
             echo "config_sha256=$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
             echo "resolved_config_sha256=$(sha256sum openwrt/.config | awk '{print $1}')"
           } | tee openwrt/sources.lock
@@ -358,11 +350,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mc_ver="$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
+          ym_ver="$(sed -n 's/^version=//p' openwrt/yacd-meta.pin)"
+          ym_commit="$(sed -n 's/^commit=//p' openwrt/yacd-meta.pin)"
           tag="momo-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
             --title "AX6000 Momo firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
-            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; sing-box v${SING_BOX_VERSION}; MetaCubeXD ${METACUBEXD_VERSION}; Yacd-meta ${YACD_META_VERSION} (${YACD_META_COMMIT:0:7}); kernel follows lede master." \
+            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; sing-box v${SING_BOX_VERSION}; MetaCubeXD ${mc_ver}; Yacd-meta ${ym_ver} (${ym_commit:0:7}); kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
             openwrt/bin/targets/mediatek/filogic/SHA256SUMS \

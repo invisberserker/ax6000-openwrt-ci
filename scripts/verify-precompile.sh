@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail-fast pre-compile verification for the pinned dashboards.
+# Fail-fast pre-compile verification for the baked dashboards.
 #
 # Runs after feeds are installed/patched and the dashboards/cores are baked, but
 # BEFORE make download/compile. It asserts the upstream contracts our dashboard
@@ -146,8 +146,19 @@ def config_option_values(text, option):
     )
 
 
+def read_pin(path):
+    data = {}
+    if not os.path.isfile(path):
+        return data
+    for line in read_text(path).splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            data[key.strip()] = value.strip()
+    return data
+
+
 # ---------------------------------------------------------------------------
-# OpenClash: pinned MetaCubeXD at /rom/usr/share/openclash/ui/metacubexd,
+# OpenClash: baked MetaCubeXD at /rom/usr/share/openclash/ui/metacubexd,
 # zashboard removed, read-only update/delete paths, drift guards.
 # ---------------------------------------------------------------------------
 oc_yml = single_by_suffix(
@@ -214,13 +225,13 @@ else:
     else:
         oc_settings = settings_candidates[0]
 
-    # Feed-bundled dashboard snapshots must be gone: only the pinned baked
+    # Feed-bundled dashboard snapshots must be gone: only the baked
     # MetaCubeXD under files/usr/share/openclash/ui/metacubexd is served.
     feed_ui = os.path.join(oc_pkg, "root/usr/share/openclash/ui")
     if os.path.exists(feed_ui):
         err(
             "OpenClash feed still bundles a UI tree at root/usr/share/openclash/ui; "
-            "patch-openclash-dashboard.sh must remove it (pinned UI is in files/)"
+            "patch-openclash-dashboard.sh must remove it (baked UI is in files/)"
         )
     for path in walk_files(oc_pkg):
         rel = oc_rel(path)
@@ -343,7 +354,7 @@ else:
         if "/rom/usr/share/openclash/ui" not in uci_defaults:
             err("OpenClash uci-defaults: no /rom/usr/share/openclash/ui path found")
 
-        # Package default must be exactly the pinned MetaCubeXD; an upstream
+        # Package default must be exactly the baked MetaCubeXD; an upstream
         # switch to another dashboard (even a still-baked one) must fail here.
         cfg = read_text(os.path.join(oc_pkg, "root/etc/config/openclash"))
         for opt, expected in (
@@ -357,7 +368,7 @@ else:
             elif vals[0] != expected:
                 err(
                     f"OpenClash package config {opt}={vals[0]!r} (expected {expected!r}); "
-                    "upstream default changed, review pinned dashboard/migration"
+                    "upstream default changed, review dashboard/migration"
                 )
 
         # Only the expected shell updater and external-ui setter may exist.
@@ -390,7 +401,7 @@ else:
             if "default_dashboard" in text and rel not in OC_ALLOWED_DEFAULT_WRITERS:
                 err(
                     f"OpenClash: unexpected file references default_dashboard: {rel}; "
-                    "review whether a new default/writer can override the pinned dashboard"
+                    "review whether a new default/writer can override the baked dashboard"
                 )
             if re.search(r"(?:uci:set|uci\s+set)[^\n]*default_dashboard", text) and rel not in (
                 "luasrc/controller/openclash.lua",
@@ -449,11 +460,11 @@ else:
         print(
             "verify-precompile: OpenClash OK "
             f"({oc_rel(oc_pkg)}; version {EXPECTED_OC_VERSION}; default={EXPECTED_OC_DEFAULT}; "
-            f"pinned MetaCubeXD from files/, no bundled feed UI; allowed Makefile preinst copies: {allowed_count})"
+            f"baked MetaCubeXD from files/, no bundled feed UI; allowed Makefile preinst copies: {allowed_count})"
         )
 
 # ---------------------------------------------------------------------------
-# OpenWrt-momo: pinned Yacd-meta at /rom/usr/share/momo/ui, patched defaults,
+# OpenWrt-momo: baked Yacd-meta at /rom/usr/share/momo/ui, patched defaults,
 # mixin/init/LuCI/rpcd contracts, no conflicting writer/path.
 # ---------------------------------------------------------------------------
 momo_mk = single_by_suffix("/momo/momo/Makefile", "momo", required=False)
@@ -697,7 +708,7 @@ else:
             if re.search(r"external_control_ui_[a-z_]+", text) and rel not in MOMO_ALLOWED_UI_OPTION_FILES:
                 err(
                     f"momo: unexpected upstream reference to external_control_ui_* in {rel}; "
-                    "review whether a new default writer overrides the pinned dashboard"
+                    "review whether a new default writer overrides the baked dashboard"
                 )
             for lineno, line in enumerate(text.splitlines(), 1):
                 if re.search(r"uci\s+(?:-q\s+)?set\s+momo\.mixin\.external_control_ui_", line):
@@ -720,7 +731,7 @@ else:
     if not any(e.startswith("momo") for e in errors):
         print(
             f"verify-precompile: momo OK ({os.path.relpath(momo_dir, root)}; mixin mapping, "
-            "core_only mixin invocation, pinned Yacd-meta defaults/presets, LuCI/rpcd update+open contracts, "
+            "core_only mixin invocation, Yacd-meta defaults/presets, LuCI/rpcd update+open contracts, "
             "no conflicting writer/path)"
         )
 
@@ -737,7 +748,7 @@ else:
     entries = sorted(os.listdir(oc_ui_root))
     if entries != [EXPECTED_OC_DEFAULT]:
         err(
-            "baked OpenClash UI set is not exactly the pinned MetaCubeXD slot "
+            "baked OpenClash UI set is not exactly the expected MetaCubeXD slot "
             f"(expected [{EXPECTED_OC_DEFAULT!r}], found {entries}); zashboard must not be baked"
         )
     mc_dir = os.path.join(oc_ui_root, EXPECTED_OC_DEFAULT)
@@ -755,11 +766,19 @@ else:
         ver = re.search(r'appVersion:"([0-9]+(?:\.[0-9]+)+)"', idx)
         if not ver:
             err("baked OpenClash dashboard index.html has no appVersion marker")
+        mc_pin = read_pin(os.path.join(root, "metacubexd.pin"))
+        if not mc_pin:
+            err("baked OpenClash dashboard pin file missing: metacubexd.pin (run bake-openclash-dashboard.sh)")
         else:
-            env_ver = os.environ.get("METACUBEXD_VERSION", "").lstrip("v")
-            if env_ver and ver.group(1) != env_ver:
+            pin_ver = mc_pin.get("version", "")
+            pin_sha = mc_pin.get("sha256", "")
+            if not re.match(r"^v[0-9][0-9A-Za-z._-]*$", pin_ver):
+                err(f"metacubexd.pin: invalid version {pin_ver!r}")
+            if not re.match(r"^[0-9a-f]{64}$", pin_sha):
+                err(f"metacubexd.pin: invalid sha256 {pin_sha!r}")
+            if ver and pin_ver and ver.group(1) != pin_ver.lstrip("v"):
                 err(
-                    f"baked OpenClash dashboard appVersion {ver.group(1)} != METACUBEXD_VERSION {env_ver}"
+                    f"baked OpenClash dashboard appVersion {ver.group(1)} != metacubexd.pin version {pin_ver}"
                 )
         if not os.path.isfile(mc_config):
             err("baked OpenClash dashboard missing config.js")
@@ -797,11 +816,28 @@ else:
         err("baked momo dashboard index.html is not Yacd-meta")
     if "zashboard" in idx.lower():
         err("baked momo dashboard appears to be zashboard, not Yacd-meta")
-    env_ver = os.environ.get("YACD_META_VERSION", "").lstrip("v")
-    if env_ver:
+    ym_pin = read_pin(os.path.join(root, "yacd-meta.pin"))
+    if not ym_pin:
+        err("baked momo dashboard pin file missing: yacd-meta.pin (run bake-momo-dashboard.sh)")
+    else:
+        pin_ver = ym_pin.get("version", "")
+        pin_commit = ym_pin.get("commit", "")
+        pin_src = ym_pin.get("source_sha256", "")
+        pin_bun = ym_pin.get("bun_version", "")
+        pin_bundle = ym_pin.get("bundle_sha256", "")
+        if not re.match(r"^v[0-9][0-9A-Za-z._-]*$", pin_ver):
+            err(f"yacd-meta.pin: invalid version {pin_ver!r}")
+        if not re.match(r"^[0-9a-fA-F]{40}$", pin_commit):
+            err(f"yacd-meta.pin: invalid commit {pin_commit!r}")
+        if not re.match(r"^[0-9a-f]{64}$", pin_src):
+            err(f"yacd-meta.pin: invalid source_sha256 {pin_src!r}")
+        if not pin_bun:
+            err("yacd-meta.pin: missing bun_version")
+        if not re.match(r"^[0-9a-f]{64}$", pin_bundle):
+            err(f"yacd-meta.pin: invalid bundle_sha256 {pin_bundle!r}")
         js_text = "\n".join(read_text(p) for p in walk_files(momo_ui_dir) if p.endswith(".js"))
-        if f"version:`{env_ver}`" not in js_text:
-            err(f"baked momo Yacd-meta JS does not report YACD_META_VERSION {env_ver!r}")
+        if pin_ver and f"version:`{pin_ver.lstrip('v')}`" not in js_text:
+            err(f"baked momo Yacd-meta JS does not report yacd-meta.pin version {pin_ver!r}")
     check_ui_refs(momo_ui_dir, idx, "baked momo dashboard")
     js_count = 0
     css_count = 0
@@ -860,7 +896,7 @@ else:
         if needle not in dd:
             err(f"repo overlay: zzz-dashboard-defaults missing `{needle}`")
     # Must run after package defaults (luci-openclash, 99_migrate_momo) so a
-    # keep-settings restore or migration cannot overwrite the pinned values.
+    # keep-settings restore or migration cannot overwrite the dashboard values.
     for earlier in ("99_migrate_momo", "luci-openclash", "99-router-defaults"):
         if not ("zzz-dashboard-defaults" > earlier):
             err(f"repo overlay: zzz-dashboard-defaults does not sort after {earlier}")

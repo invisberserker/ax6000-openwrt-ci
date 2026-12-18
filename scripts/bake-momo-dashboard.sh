@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Build the pinned Yacd-meta release from source and bake it as momo's read-only dashboard.
+# Build the latest Yacd-meta release from source and bake it as momo's read-only dashboard.
 #
-# Yacd-meta has no prebuilt release assets: upstream's push workflow builds
+# Yacd-meta publishes no frontend release assets: its push workflow builds
 # master with Bun and deploys `public/` to the `gh-pages` branch as a single
-# force-pushed orphan commit on every push. A gh-pages commit is therefore a
-# build of master (possibly ahead of the latest release) and can disappear on
-# the next force-push, so it cannot reliably track a release.
+# force-pushed orphan commit on every push. `gh-pages` is therefore a build of
+# master (possibly ahead of the latest release) and its commit can disappear on
+# the next force-push, so it is not pinned here.
 #
-# Instead this script pins an immutable release source archive + git commit:
-#   YACD_META_VERSION  release tag (e.g. v0.9.0)
-#   YACD_META_COMMIT   commit the tag points to (40 hex chars)
-#   YACD_META_SHA256   SHA256 of https://github.com/MetaCubeX/Yacd-meta/archive/<commit>.zip
-# It extracts that archive, checks package.json's version and Bun version,
-# builds with `bun install --frozen-lockfile && bun run build` (the same commands
-# as upstream's deploy workflow), and bakes `public/` into
-# files/usr/share/momo/ui. The workflow installs YACD_META_BUN_VERSION via
-# oven-sh/setup-bun and records the built tree hash in sources.lock.
+# At build time this script resolves the latest upstream GitHub release tag,
+# resolves the tag's commit, downloads that commit's immutable source archive,
+# reads package.json for the version and required Bun version, builds with
+# `bun install --frozen-lockfile && bun --bun run build` (upstream's commands,
+# forcing the Bun runtime so Vite output does not depend on whether Node is on
+# PATH), and bakes `public/` into files/usr/share/momo/ui.
+# It writes the resolved version, commit, source SHA256, Bun version and built
+# tree hash to yacd-meta.pin for sources.lock. No dashboard pin needs to be
+# maintained by hand.
 #
 # momo (like OpenClash) serves its dashboard through sing-box's Clash API
 # (`experimental.clash_api.external_ui`). The patched defaults
@@ -25,55 +25,84 @@
 # copy into /etc/momo/run/ui in the overlay.
 #
 # Usage:
-#   YACD_META_VERSION=v0.9.0 \
-#   YACD_META_COMMIT=<full 40-char tag commit> \
-#   YACD_META_SHA256=<sha256 of commit zip> \
-#       scripts/bake-momo-dashboard.sh [openwrt-tree]
-#   scripts/bake-momo-dashboard.sh [openwrt-tree] [version] [commit] [sha256]
+#   scripts/bake-momo-dashboard.sh [openwrt-tree] [version] [commit]
+#   YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=<commit> scripts/bake-momo-dashboard.sh [openwrt-tree]
+#
+# With no version/commit, the latest release tag and its commit are resolved
+# at build time. The matching Bun binary is downloaded automatically if the
+# installed Bun version differs.
 set -euo pipefail
 
 ROOT="${1:-.}"
 VERSION="${2:-${YACD_META_VERSION:-}}"
 COMMIT="${3:-${YACD_META_COMMIT:-}}"
-SHA256="${4:-${YACD_META_SHA256:-}}"
 
-[ -n "$VERSION" ] || { echo "bake-momo-dashboard: YACD_META_VERSION is not set" >&2; exit 1; }
-[ -n "$COMMIT" ] || { echo "bake-momo-dashboard: YACD_META_COMMIT is not set" >&2; exit 1; }
-[ -n "$SHA256" ] || { echo "bake-momo-dashboard: YACD_META_SHA256 is not set" >&2; exit 1; }
+resolve_latest_tag() {
+	local repo="$1" tag
+	tag="$(curl --retry 5 --retry-delay 5 -fsSL -o /dev/null -w '%{url_effective}' \
+		"https://github.com/${repo}/releases/latest" 2>/dev/null | sed -n 's#.*/releases/tag/##p')"
+	[ -n "$tag" ] || {
+		echo "bake-momo-dashboard: cannot resolve the latest release of ${repo}" >&2
+		return 1
+	}
+	printf '%s\n' "$tag"
+}
+
+resolve_tag_commit() {
+	local repo="$1" tag="$2" peeled plain
+	peeled="$(git ls-remote --tags "https://github.com/${repo}.git" "refs/tags/${tag}^{}" 2>/dev/null | awk '{ print $1; exit }' || true)"
+	if [ -n "$peeled" ]; then
+		printf '%s\n' "$peeled"
+		return 0
+	fi
+	plain="$(git ls-remote --tags "https://github.com/${repo}.git" "refs/tags/${tag}" 2>/dev/null | awk '{ print $1; exit }' || true)"
+	[ -n "$plain" ] || {
+		echo "bake-momo-dashboard: cannot resolve commit for Yacd-meta tag ${tag}" >&2
+		return 1
+	}
+	printf '%s\n' "$plain"
+}
+
+if [ -z "$VERSION" ]; then
+	VERSION="$(resolve_latest_tag MetaCubeX/Yacd-meta)"
+	if [ -z "$VERSION" ]; then
+		echo "bake-momo-dashboard: failed to resolve latest Yacd-meta release" >&2
+		exit 1
+	fi
+	echo "bake-momo-dashboard: latest Yacd-meta release is ${VERSION}"
+fi
+
 case "$VERSION" in
 	v[0-9]*) ;;
-	*) echo "bake-momo-dashboard: YACD_META_VERSION must be a release tag like v0.9.0, got '$VERSION'" >&2; exit 1 ;;
+	*) echo "bake-momo-dashboard: Yacd-meta version must be a release tag like v0.9.0, got '$VERSION'" >&2; exit 1 ;;
 esac
-case "$COMMIT" in
-	*[!0-9a-fA-F]*) echo "bake-momo-dashboard: YACD_META_COMMIT must be a 40-character hex commit" >&2; exit 1 ;;
-esac
-if [ "${#COMMIT}" -ne 40 ]; then
-	echo "bake-momo-dashboard: YACD_META_COMMIT must be a 40-character hex commit" >&2
-	exit 1
-fi
-case "$SHA256" in
-	*[!0-9a-fA-F]*) echo "bake-momo-dashboard: YACD_META_SHA256 must be a 64-character hex sha256" >&2; exit 1 ;;
-esac
-if [ "${#SHA256}" -ne 64 ]; then
-	echo "bake-momo-dashboard: YACD_META_SHA256 must be a 64-character hex sha256" >&2
+if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9][0-9A-Za-z._-]*$'; then
+	echo "bake-momo-dashboard: unsafe Yacd-meta version '$VERSION'" >&2
 	exit 1
 fi
 
-command -v bun >/dev/null 2>&1 || {
-	echo "bake-momo-dashboard: bun is required to build Yacd-meta (workflow uses YACD_META_BUN_VERSION via setup-bun)" >&2
+if [ -z "$COMMIT" ]; then
+	COMMIT="$(resolve_tag_commit MetaCubeX/Yacd-meta "$VERSION")"
+	echo "bake-momo-dashboard: ${VERSION} resolves to commit ${COMMIT}"
+fi
+case "$COMMIT" in
+	*[!0-9a-fA-F]*) echo "bake-momo-dashboard: Yacd-meta commit must be a 40-character hex commit" >&2; exit 1 ;;
+esac
+if [ "${#COMMIT}" -ne 40 ]; then
+	echo "bake-momo-dashboard: Yacd-meta commit must be a 40-character hex commit" >&2
 	exit 1
-}
+fi
 
 URL="https://github.com/MetaCubeX/Yacd-meta/archive/${COMMIT}.zip"
 DEST="$ROOT/files/usr/share/momo/ui"
-BUNDLE_HASH_FILE="$ROOT/yacd-meta.bundle.sha256"
+PIN_FILE="$ROOT/yacd-meta.pin"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "bake-momo-dashboard: downloading Yacd-meta ${VERSION} source (${COMMIT:0:12})"
 curl --retry 5 --retry-delay 5 -fsSL -o "$TMP/yacd-meta-src.zip" "$URL"
-echo "${SHA256}  $TMP/yacd-meta-src.zip" | sha256sum -c -
+SHA256="$(sha256sum "$TMP/yacd-meta-src.zip" | awk '{print $1}')"
 
 unzip -q "$TMP/yacd-meta-src.zip" -d "$TMP/unpack"
 
@@ -112,18 +141,42 @@ PY
 )
 [ -n "$pkg_version" ] || { echo "bake-momo-dashboard: cannot read package.json version" >&2; exit 1; }
 if [ "$pkg_version" != "${VERSION#v}" ]; then
-	echo "bake-momo-dashboard: package.json version '$pkg_version' != pin ${VERSION#v}" >&2
+	echo "bake-momo-dashboard: package.json version '$pkg_version' != release ${VERSION#v}" >&2
 	exit 1
 fi
 [ -n "$bun_required" ] || { echo "bake-momo-dashboard: package.json has no bun packageManager pin" >&2; exit 1; }
-bun_installed="$(bun --version)"
-if [ "$bun_installed" != "$bun_required" ]; then
-	echo "bake-momo-dashboard: bun $bun_installed installed but Yacd-meta ${VERSION} pins bun@${bun_required}; update YACD_META_BUN_VERSION / setup-bun" >&2
-	exit 1
+
+# Use an installed Bun when it matches the source; otherwise fetch the exact
+# release binary so the firmware build needs no manual Bun pin or setup step.
+BUN_BIN=""
+if command -v bun >/dev/null 2>&1; then
+	installed_bun="$(bun --version 2>/dev/null || true)"
+	if [ "$installed_bun" = "$bun_required" ]; then
+		BUN_BIN="$(command -v bun)"
+		echo "bake-momo-dashboard: using installed bun ${bun_required}"
+	fi
+fi
+if [ -z "$BUN_BIN" ]; then
+	case "$(uname -m)" in
+		x86_64|amd64) bun_arch="x64" ;;
+		aarch64|arm64) bun_arch="aarch64" ;;
+		*) echo "bake-momo-dashboard: unsupported architecture $(uname -m) for automatic bun download" >&2; exit 1 ;;
+	esac
+	bun_url="https://github.com/oven-sh/bun/releases/download/bun-v${bun_required}/bun-linux-${bun_arch}.zip"
+	echo "bake-momo-dashboard: downloading bun ${bun_required} (${bun_arch})"
+	curl --retry 5 --retry-delay 5 -fsSL -o "$TMP/bun.zip" "$bun_url"
+	unzip -q "$TMP/bun.zip" -d "$TMP/bun"
+	BUN_BIN="$(find "$TMP/bun" -type f -name bun | head -n 1)"
+	[ -n "$BUN_BIN" ] || { echo "bake-momo-dashboard: bun archive has no bun binary" >&2; exit 1; }
+	chmod +x "$BUN_BIN"
+	if [ "$("$BUN_BIN" --version)" != "$bun_required" ]; then
+		echo "bake-momo-dashboard: downloaded bun does not report ${bun_required}" >&2
+		exit 1
+	fi
 fi
 
-echo "bake-momo-dashboard: building with bun ${bun_installed} (frozen lockfile)"
-if ! (cd "$SRC" && bun install --frozen-lockfile >"$TMP/install.log" 2>&1 && bun run build >"$TMP/build.log" 2>&1); then
+echo "bake-momo-dashboard: building with bun ${bun_required} (frozen lockfile)"
+if ! (cd "$SRC" && "$BUN_BIN" install --frozen-lockfile >"$TMP/install.log" 2>&1 && "$BUN_BIN" --bun run build >"$TMP/build.log" 2>&1); then
 	echo "bake-momo-dashboard: bun build failed" >&2
 	tail -n 40 "$TMP/install.log" "$TMP/build.log" >&2
 	exit 1
@@ -188,7 +241,15 @@ for dirpath, dirnames, filenames in os.walk(root):
 print(digest.hexdigest())
 PY
 )"
-printf '%s\n' "$bundle_hash" > "$BUNDLE_HASH_FILE"
+
+cat > "$PIN_FILE" <<EOF
+version=${VERSION}
+commit=${COMMIT}
+source_sha256=${SHA256}
+bun_version=${bun_required}
+bundle_sha256=${bundle_hash}
+url=${URL}
+EOF
 
 echo "bake-momo-dashboard: Yacd-meta ${VERSION} (${COMMIT:0:12}) -> $DEST ($(find "$DEST" -type f | wc -l | tr -d ' ') files, $(du -sh "$DEST" | awk '{print $1}'), ${js_count} JS/${css_count} CSS, ${fonts} fonts)"
-echo "bake-momo-dashboard: source sha256 ${SHA256} verified; bundle sha256 ${bundle_hash}"
+echo "bake-momo-dashboard: source sha256 ${SHA256}, bundle sha256 ${bundle_hash} (recorded in ${PIN_FILE})"

@@ -31,7 +31,7 @@ uci -q commit network
 uci -q set openclash.config.small_flash_memory='0'
 uci -q commit openclash
 
-# Dashboard defaults (pinned MetaCubeXD for OpenClash, pinned Yacd-meta for
+# Dashboard defaults (baked MetaCubeXD for OpenClash, baked Yacd-meta for
 # momo) are applied later by zzz-dashboard-defaults, after the package
 # uci-defaults scripts have created/migrated their config sections. Keeping
 # them out of this early script avoids an ordering dependency on

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Make OpenClash serve only the pinned, baked MetaCubeXD build read-only from /rom,
+# Make OpenClash serve only the baked MetaCubeXD build read-only from /rom,
 # and remove the feed-bundled dashboard snapshots (including zashboard).
 #
 # OpenClash's mihomo serves the Clash-API dashboard from `external-ui`. Upstream
 # sets that to /usr/share/openclash/ui (the writable merged overlay view), bundles
 # old metacubexd + zashboard snapshots in the feed source tree, and its Update
 # Dashboard button writes new frontend files to the same path. Since our image
-# bakes a pinned MetaCubeXD in the squashfs instead, upstream's bundled copies are
-# removed so only the pinned build is present. This patch makes that copy the only
+# bakes a MetaCubeXD release in the squashfs instead, upstream's bundled copies are
+# removed so only the baked build is present. This patch makes that copy the only
 # copy:
 #   - root/usr/share/openclash/ui: remove the feed-bundled snapshots
 #   - yml_change.sh: external-ui -> /rom/usr/share/openclash/ui (read-only lower)
@@ -22,9 +22,9 @@
 #   - status.js: Copy Address fallback -> /ui/metacubexd/
 #   - settings.lua: drop the "Update Zashboard Version" row
 #
-# Dashboard updates are image rebuilds (the pinned dashboard version/SHA256 are
-# in the workflow env and recorded in sources.lock). Revert this commit to restore
-# upstream behaviour.
+# Dashboard updates are image rebuilds (the latest release is resolved and its
+# version/hash recorded in sources.lock). Revert this commit to restore upstream
+# behaviour.
 #
 # Idempotent; fails fast if the feed files' structure changes.
 # Usage: scripts/patch-openclash-dashboard.sh [path-to-openwrt-tree]
@@ -95,7 +95,7 @@ def write(path, text):
     changed.append(path)
 
 
-# 0. Remove the feed-bundled dashboard snapshots. Our pinned MetaCubeXD is baked
+# 0. Remove the feed-bundled dashboard snapshots. Our baked MetaCubeXD is
 #    into files/usr/share/openclash/ui/metacubexd by bake-openclash-dashboard.sh.
 ui_dir = os.path.join(oc_pkg, "root/usr/share/openclash/ui")
 ui_existed = os.path.isdir(ui_dir)
@@ -143,8 +143,8 @@ if marker not in text:
         "\n# " + marker + "\n"
         "# The dashboards are baked in the read-only squashfs and mihomo serves them from\n"
         "# /rom/usr/share/openclash/ui. A runtime update would copy a second multi-MiB\n"
-        "# dashboard into the overlay; rebuild the image (bump the MetaCubeXD pin in the\n"
-        "# workflow) to update dashboards instead.\n"
+        "# dashboard into the overlay; rebuild the image to fetch the latest MetaCubeXD\n"
+        "# release instead.\n"
         'LOG_OUT "Control Panel【${1:-?} - ${2:-?}】is baked read-only in this image; rebuild the firmware to update."\n'
         "exit 1\n"
     )

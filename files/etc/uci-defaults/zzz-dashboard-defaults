@@ -1,8 +1,8 @@
 #!/bin/sh
-# Pin the baked dashboards after every package uci-defaults script has run.
+# Set the baked dashboards after every package uci-defaults script has run.
 #
-# This image bakes a pinned MetaCubeXD read-only at
-# /rom/usr/share/openclash/ui/metacubexd (OpenClash) and a pinned Yacd-meta
+# This image bakes a MetaCubeXD release read-only at
+# /rom/usr/share/openclash/ui/metacubexd (OpenClash) and a Yacd-meta release
 # read-only at /rom/usr/share/momo/ui (momo). zashboard is no longer baked.
 #
 # Runs as zzz-* so it sorts after 99_migrate_momo, luci-openclash and

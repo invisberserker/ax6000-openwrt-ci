@@ -249,7 +249,7 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fi
 	done
 
-	# Baked Momo dashboard (pinned Yacd-meta): served from /rom by
+	# Baked Momo dashboard (Yacd-meta): served from /rom by
 	# momo.mixin.external_control_ui_path (set by etc/uci-defaults/zzz-dashboard-defaults).
 	dash_index="$(awk '$NF == "squashfs-root/usr/share/momo/ui/index.html" { print; exit }' "$SQFS_LIST")"
 	if [ -z "$dash_index" ]; then
@@ -321,7 +321,7 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fail=1
 	fi
 
-	# OpenClash serves the pinned MetaCubeXD from /rom; zashboard is not baked and
+	# OpenClash serves the baked MetaCubeXD from /rom; zashboard is not baked and
 	# runtime updates are read-only (patch-openclash-dashboard.sh).
 	oc_index="$(awk '$NF == "squashfs-root/usr/share/openclash/ui/metacubexd/index.html" { print; exit }' "$SQFS_LIST")"
 	if [ -z "$oc_index" ]; then
