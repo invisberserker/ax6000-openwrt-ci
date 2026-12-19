@@ -50,15 +50,24 @@ seeded by `scripts/patch-default-settings.sh` and intentionally not documented h
 
 ## Build
 
-Actions → **Build lede for Redmi AX6000 (APK + Momo)** → **Run workflow**. The only
-input is `lede_ref` (default `master`; pin a full commit SHA for a rollback build).
-Feeds still come from current heads. To expose **Run workflow**, a copy of
-`.github/workflows/openwrt-build-momo.yml` must exist on the default branch; choose the
-branch you want to build (e.g. `experiment/openwrt-momo` or `feat/dashboard-migration`)
-under “Use workflow from”. The workflow refuses trees without the APK + Momo config.
+Two workflows live on `master`:
 
-The workflow verifies the host toolchain, applies the patches in `scripts/`, resolves
-and bakes the latest dashboards (downloading the matching Bun for Yacd-meta when
+- **Default — Build lede for Redmi AX6000 (APK + Momo):**
+  `.github/workflows/openwrt-build.yml` (APK + OpenClash + OpenWrt-momo).
+- **Fallback — Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus):**
+  `.github/workflows/openwrt-build-apk.yml`, the original OpenClash + SSR-Plus flavor.
+  The file is kept on `master` (identical to `apk-migration`) so GitHub exposes
+  **Run workflow**, but the build runs from the `apk-migration` branch; its guard
+  rejects `master` and other trees. The fallback keeps its original behavior (no
+  Momo or dashboard migration), with its own pre-compile verifier and manifest
+  checks aligned with the default build's robustness.
+
+Run either from Actions → the workflow → **Run workflow**. The only input is `lede_ref`
+(default `master`; pin a full commit SHA for a rollback build); feeds still come from
+current heads.
+
+The default workflow verifies the host toolchain, applies the patches in
+`scripts/`, resolves and bakes the latest dashboards (downloading the matching Bun for Yacd-meta when
 needed), builds the pinned cores, runs `scripts/verify-precompile.sh` before
 `make download`, records lede/feed/core and resolved dashboard versions, commits and
 hashes in `sources.lock`, and fails on a missing/forbidden package, over-size image,
@@ -114,11 +123,13 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
    config defaults), UBI size/headroom, sysupgrade `BOARD` and the package manifest
    (including a backstop `luci-i18n-*` check). On failure no artifact/release is published.
 
-`verify-precompile.log` is uploaded with artifacts and failure logs. A successful run
-creates a release tagged `momo-build-<date>-<run>-<attempt>` / titled
+`verify-precompile.log` is uploaded with artifacts and failure logs. A successful
+default run creates a release tagged `momo-build-<date>-<run>-<attempt>` / titled
 `AX6000 Momo firmware <date> <run>`, with the sysupgrade image
 (`...-sysupgrade-<date>.bin`), manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt`
-and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`.
+and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`. Fallback runs use
+`apk-build-<date>-<run>-<attempt>` / `AX6000 APK firmware <date> <run>` and artifacts
+`ax6000-apk-firmware-<run>-<attempt>`.
 
 `EXPECTED_OC_VERSION` in `verify-precompile.sh` is a deliberate tripwire: when upstream
 OpenClash releases a new package version, the run fails and asks for a review of the
@@ -379,8 +390,9 @@ apk list --installed nano    # apk info nano / apk del nano
   latest dashboard releases and creates a release if the build passes.
 - **Master broken:** rerun with `lede_ref=<last green commit>`. Feeds stay current; if
   they also drifted, use feed revisions from the last good `sources.lock`.
-- **Bump mihomo/sing-box:** edit `MIHOMO_*`/`SING_BOX_*` in the workflow env; see
-  [Build](#build). Dashboards need no manual bump: each build takes the latest
+- **Bump mihomo/sing-box:** edit `MIHOMO_*`/`SING_BOX_*` in the workflow env
+  (`openwrt-build.yml`; mihomo also in `openwrt-build-apk.yml` for the fallback);
+  see [Build](#build). Dashboards need no manual bump: each build takes the latest
   release. Cores are read-only in `/rom`.
 - **Upstream dashboard contracts:** OpenClash package version/default/download
   options and momo default UI path/URL/presets are asserted by the patch scripts and

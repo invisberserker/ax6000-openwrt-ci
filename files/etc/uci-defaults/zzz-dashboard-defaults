@@ -14,7 +14,7 @@
 #     (with the patched defaults), but guard the section here as well.
 # Serving from /rom also makes "Update Dashboard" fail read-only instead of
 # copying a second UI into the overlay; dashboard updates ship in a new image
-# (bump the dashboard pins in the workflow).
+# (the latest dashboards are resolved at build time).
 if [ -f /rom/usr/share/openclash/ui/metacubexd/index.html ]; then
 	uci -q get openclash.config >/dev/null 2>&1 || uci -q set openclash.config='openclash'
 	if [ "$(uci -q get openclash.config.default_dashboard 2>/dev/null)" != "metacubexd" ]; then

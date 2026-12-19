@@ -1,5 +1,9 @@
-name: Build lede for Redmi AX6000
+name: Build lede for Redmi AX6000 (APK + Momo)
 
+# Default master build: APK package manager with OpenClash (MetaCubeXD
+# dashboard resolved at build time) and OpenWrt-momo (sing-box, Yacd-meta built
+# from source). The original OpenClash + SSR-Plus APK fallback lives in
+# openwrt-build-apk.yml and runs from the apk-migration branch.
 on:
   workflow_dispatch:
     inputs:
@@ -13,15 +17,18 @@ env:
   REPO_BRANCH: master
   LEDE_REF: ${{ github.event.inputs.lede_ref || 'master' }}
   CONFIG_FILE: configs/ax6000.seed
+  PACKAGE_MANAGER: apk-openssl
   TZ: Asia/Tokyo
   MIHOMO_VERSION: v1.19.35
   MIHOMO_SHA256: c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
+  SING_BOX_VERSION: 1.14.10
+  SING_BOX_SHA256: a7d6e6d3a77e572735994a3dda96a48f60b454463d2b03a6fa65bf783e3726a1
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: momo-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -119,11 +126,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: openwrt/dl
-          key: dl-${{ hashFiles('configs/ax6000.seed') }}-${{ github.run_id }}
+          key: dl-momo-${{ hashFiles('configs/ax6000.seed') }}-${{ github.run_id }}
           restore-keys: |
+            dl-momo-
             dl-
 
-      - name: Update and install feeds
+      - name: Update, patch, and install feeds
         working-directory: openwrt
         run: |
           set -euo pipefail
@@ -136,6 +144,9 @@ jobs:
             sleep 15
           done
           [ "$ok" -eq 1 ] || { echo "feeds update failed" >&2; exit 1; }
+          chmod +x ../scripts/patch-momo-makefile.sh
+          ../scripts/patch-momo-makefile.sh
+          ./scripts/feeds update -i
           ./scripts/feeds install -a
 
       - name: Patch OpenClash core chown
@@ -143,6 +154,18 @@ jobs:
         run: |
           set -euo pipefail
           ../scripts/patch-openclash-init.sh
+
+      - name: Patch OpenClash dashboards (MetaCubeXD, read-only /rom)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/patch-openclash-dashboard.sh
+
+      - name: Patch Momo dashboard defaults (Yacd-meta)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/patch-momo-dashboard.sh
 
       - name: Bake mihomo (clash_meta) core
         working-directory: openwrt
@@ -161,6 +184,46 @@ jobs:
           ls -lh files/etc/openclash/core/clash_meta
           echo "- mihomo ${MIHOMO_VERSION} baked uncompressed at /etc/openclash/core/clash_meta" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Bake sing-box core
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          mkdir -p files/usr/bin
+          curl --retry 5 --retry-delay 5 -fsSL \
+            -o /tmp/sing-box.tar.gz \
+            "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-arm64-musl.tar.gz"
+          echo "${SING_BOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c -
+          tar -xzOf /tmp/sing-box.tar.gz "sing-box-${SING_BOX_VERSION}-linux-arm64-musl/sing-box" > files/usr/bin/sing-box
+          chmod 755 files/usr/bin/sing-box
+          file files/usr/bin/sing-box | tee /tmp/sing-box.file
+          grep -q 'ELF 64-bit LSB executable, ARM aarch64' /tmp/sing-box.file
+          grep -q 'statically linked' /tmp/sing-box.file
+          ls -lh files/usr/bin/sing-box
+          echo "- sing-box v${SING_BOX_VERSION} (static musl) baked at /usr/bin/sing-box" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bake OpenClash dashboard (latest MetaCubeXD release)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/bake-openclash-dashboard.sh .
+          mc_ver="$(sed -n 's/^version=//p' metacubexd.pin)"
+          echo "- MetaCubeXD ${mc_ver} (latest at build time) baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bake Momo dashboard (latest Yacd-meta release, built from source)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/bake-momo-dashboard.sh .
+          ym_ver="$(sed -n 's/^version=//p' yacd-meta.pin)"
+          ym_commit="$(sed -n 's/^commit=//p' yacd-meta.pin)"
+          echo "- Yacd-meta ${ym_ver} (${ym_commit:0:12}, latest at build time) built from source and baked read-only at /usr/share/momo/ui" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify upstream contracts and baked dashboards (pre-compile)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/verify-precompile.sh . 2>&1 | tee verify-precompile.log
+
       - name: Load and verify config
         working-directory: openwrt
         run: |
@@ -168,9 +231,9 @@ jobs:
           cp "../${CONFIG_FILE}" .config
           make defconfig
           ./scripts/diffconfig.sh | tee diffconfig.txt
-          ../scripts/verify-config.sh .config
+          ../scripts/verify-config.sh .config 2>&1 | tee verify-config.log
           echo "::group::key config lines"
-          grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE|dnsmasq|ssr-plus|openclash|wpad|xray|htpdate|zram|package-manager' .config || true
+          grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE|CONFIG_USE_APK|CONFIG_PACKAGE_apk|CONFIG_PACKAGE_opkg|CONFIG_KERNEL_CGROUP|dnsmasq|momo|sing-box|openclash|kmod-dummy|wpad|htpdate|zram|package-manager' .config || true
           echo "::endgroup::"
 
       - name: Record source versions
@@ -181,6 +244,7 @@ jobs:
             echo "repo=$(git rev-parse HEAD)"
             echo "lede_ref=${LEDE_REF}"
             echo "lede=$(git -C openwrt rev-parse HEAD)"
+            echo "package_manager=${PACKAGE_MANAGER}"
             for d in openwrt/feeds/*; do
               if [ -d "$d/.git" ]; then
                 echo "feed.$(basename "$d")=$(git -C "$d" rev-parse HEAD)"
@@ -188,6 +252,17 @@ jobs:
             done
             echo "mihomo_version=${MIHOMO_VERSION}"
             echo "mihomo_sha256=${MIHOMO_SHA256}"
+            echo "sing_box_version=${SING_BOX_VERSION}"
+            echo "sing_box_sha256=${SING_BOX_SHA256}"
+            echo "metacubexd_version=$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_sha256=$(sed -n 's/^sha256=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_url=$(sed -n 's/^url=//p' openwrt/metacubexd.pin)"
+            echo "yacd_meta_version=$(sed -n 's/^version=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_commit=$(sed -n 's/^commit=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_source_sha256=$(sed -n 's/^source_sha256=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_bun_version=$(sed -n 's/^bun_version=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_bundle_sha256=$(sed -n 's/^bundle_sha256=//p' openwrt/yacd-meta.pin)"
+            echo "yacd_meta_url=$(sed -n 's/^url=//p' openwrt/yacd-meta.pin)"
             echo "config_sha256=$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
             echo "resolved_config_sha256=$(sha256sum openwrt/.config | awk '{print $1}')"
           } | tee openwrt/sources.lock
@@ -235,19 +310,22 @@ jobs:
         working-directory: openwrt
         run: |
           set -euo pipefail
-          ../scripts/verify-manifest.sh bin/targets/mediatek/filogic
+          ../scripts/verify-manifest.sh bin/targets/mediatek/filogic | tee verify-manifest.log
+          grep -E 'verify-manifest: (image|UBI |baked )' verify-manifest.log | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
           cp diffconfig.txt bin/targets/mediatek/filogic/
           ls -lh bin/targets/mediatek/filogic/*sysupgrade* bin/targets/mediatek/filogic/SHA256SUMS
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax6000-firmware-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax6000-momo-firmware-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             openwrt/bin/targets/mediatek/filogic/
             openwrt/build.log
             openwrt/sources.lock
             openwrt/diffconfig.txt
+            openwrt/verify-manifest.log
+            openwrt/verify-precompile.log
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -258,11 +336,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          mc_ver="$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
+          ym_ver="$(sed -n 's/^version=//p' openwrt/yacd-meta.pin)"
+          ym_commit="$(sed -n 's/^commit=//p' openwrt/yacd-meta.pin)"
+          tag="momo-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
-            --title "AX6000 firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
-            --notes "lede $(git -C openwrt rev-parse --short HEAD); mihomo ${MIHOMO_VERSION}; kernel follows lede master." \
+            --title "AX6000 Momo firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
+            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; sing-box v${SING_BOX_VERSION}; MetaCubeXD ${mc_ver}; Yacd-meta ${ym_ver} (${ym_commit:0:7}); kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
             openwrt/bin/targets/mediatek/filogic/SHA256SUMS \
@@ -274,12 +355,16 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: ax6000-build-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax6000-momo-build-logs-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             openwrt/build.log
             openwrt/sources.lock
             openwrt/.config
             openwrt/diffconfig.txt
+            openwrt/verify-config.log
+            openwrt/verify-manifest.log
+            openwrt/verify-precompile.log
             openwrt/logs/
           if-no-files-found: ignore
+          include-hidden-files: true
           retention-days: 14
