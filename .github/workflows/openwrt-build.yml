@@ -1,9 +1,9 @@
-name: Build lede for Redmi AX6000 (APK + Momo)
+name: Build lede for Redmi AX6000 (Momo)
 
-# Default master build: APK package manager with OpenClash (MetaCubeXD
-# dashboard resolved at build time) and OpenWrt-momo (sing-box, Yacd-meta built
-# from source). The original OpenClash + SSR-Plus APK fallback lives in
-# openwrt-build-apk.yml and runs from the apk-migration branch.
+# Default master build: OpenClash (MetaCubeXD dashboard resolved at build time)
+# and OpenWrt-momo (sing-box, Yacd-meta built from source). The Classic
+# OpenClash + SSR-Plus flavor lives in openwrt-build-classic.yml and runs from
+# the classic-flavor branch.
 on:
   workflow_dispatch:
     inputs:

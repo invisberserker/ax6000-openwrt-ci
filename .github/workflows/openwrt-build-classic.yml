@@ -1,10 +1,10 @@
-name: "Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus)"
+name: "Build lede for Redmi AX6000 (Classic: OpenClash + SSR-Plus)"
 
-# Fallback flavor: the original OpenClash + SSR-Plus build on the APK package
-# manager. This file is also kept on master so GitHub exposes the "Run
-# workflow" button: Actions only offers manual dispatch for workflows present
-# on the default branch. Select apk-migration under "Use workflow from"; the
-# guard in the build job refuses master and any other tree.
+# Classic flavor: OpenClash + SSR-Plus. This file is also kept on master so
+# GitHub exposes the "Run workflow" button: Actions only offers manual dispatch
+# for workflows present on the default branch. Select classic-flavor under
+# "Use workflow from"; the guard in the build job refuses master and any other
+# tree.
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +27,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: apk-build-${{ github.ref }}
+  group: classic-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,14 +38,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Require the apk-migration fallback tree
+      - name: Require the classic-flavor tree
         run: |
           set -euo pipefail
           if ! grep -qx 'CONFIG_USE_APK=y' configs/ax6000.seed \
             || ! grep -qx 'CONFIG_PACKAGE_luci-app-ssr-plus=y' configs/ax6000.seed \
             || grep -qx 'CONFIG_PACKAGE_luci-app-momo=y' configs/ax6000.seed \
             || ! grep -q '^src-git helloworld ' configs/feeds.conf; then
-            echo "This workflow must run on the apk-migration fallback tree (OpenClash + SSR-Plus); select apk-migration under 'Use workflow from'." >&2
+            echo "This workflow must run on the classic-flavor tree (OpenClash + SSR-Plus); select classic-flavor under 'Use workflow from'." >&2
             exit 1
           fi
           test -f files/etc/uci-defaults/99-zz-immutable-apk
@@ -269,7 +269,7 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ax6000-apk-firmware-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax6000-classic-firmware-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             openwrt/bin/targets/mediatek/filogic/
             openwrt/build.log
@@ -287,10 +287,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="apk-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          tag="classic-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
-            --title "AX6000 APK firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
+            --title "AX6000 Classic firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
             --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
@@ -303,7 +303,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: ax6000-apk-build-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          name: ax6000-classic-build-logs-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             openwrt/build.log
             openwrt/sources.lock

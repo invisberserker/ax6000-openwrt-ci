@@ -52,15 +52,15 @@ seeded by `scripts/patch-default-settings.sh` and intentionally not documented h
 
 Two workflows live on `master`:
 
-- **Default — Build lede for Redmi AX6000 (APK + Momo):**
-  `.github/workflows/openwrt-build.yml` (APK + OpenClash + OpenWrt-momo).
-- **Fallback — Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus):**
-  `.github/workflows/openwrt-build-apk.yml`, the original OpenClash + SSR-Plus flavor.
-  The file is kept on `master` (identical to `apk-migration`) so GitHub exposes
-  **Run workflow**, but the build runs from the `apk-migration` branch; its guard
-  rejects `master` and other trees. The fallback keeps its original behavior (no
-  Momo or dashboard migration), with its own pre-compile verifier and manifest
-  checks aligned with the default build's robustness.
+- **Momo — Build lede for Redmi AX6000 (Momo):**
+  `.github/workflows/openwrt-build.yml` (OpenClash + OpenWrt-momo).
+- **Classic — Build lede for Redmi AX6000 (Classic: OpenClash + SSR-Plus):**
+  `.github/workflows/openwrt-build-classic.yml`, the OpenClash + SSR-Plus flavor.
+  The file is kept on `master` (identical to `classic-flavor`) so GitHub exposes
+  **Run workflow**, but the build runs from the `classic-flavor` branch; its guard
+  rejects `master` and other trees. Classic keeps its original behavior (no Momo
+  or dashboard migration), with its own pre-compile verifier and manifest checks
+  aligned with the default build's robustness.
 
 Run either from Actions → the workflow → **Run workflow**. The only input is `lede_ref`
 (default `master`; pin a full commit SHA for a rollback build); feeds still come from
@@ -129,9 +129,9 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
 default run creates a release tagged `momo-build-<date>-<run>-<attempt>` / titled
 `AX6000 Momo firmware <date> <run>`, with the sysupgrade image
 (`...-sysupgrade-<date>.bin`), manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt`
-and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`. Fallback runs use
-`apk-build-<date>-<run>-<attempt>` / `AX6000 APK firmware <date> <run>` and artifacts
-`ax6000-apk-firmware-<run>-<attempt>`.
+and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`. Classic runs use
+`classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>` and
+artifacts `ax6000-classic-firmware-<run>-<attempt>`.
 
 `EXPECTED_OC_VERSION` in `verify-precompile.sh` is a deliberate tripwire: when upstream
 OpenClash releases a new package version, the run fails and asks for a review of the
@@ -393,7 +393,7 @@ apk list --installed nano    # apk info nano / apk del nano
 - **Master broken:** rerun with `lede_ref=<last green commit>`. Feeds stay current; if
   they also drifted, use feed revisions from the last good `sources.lock`.
 - **Bump mihomo/sing-box:** edit `MIHOMO_*`/`SING_BOX_*` in the workflow env
-  (`openwrt-build.yml`; mihomo also in `openwrt-build-apk.yml` for the fallback);
+  (`openwrt-build.yml`; mihomo also in `openwrt-build-classic.yml` for Classic);
   see [Build](#build). Dashboards need no manual bump: each build takes the latest
   release. Cores are read-only in `/rom`.
 - **Upstream dashboard contracts:** OpenClash package version/default/download
