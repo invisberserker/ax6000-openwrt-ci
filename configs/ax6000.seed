@@ -2,6 +2,14 @@
 # Applied with `make defconfig`; the verifiers fail the build on a
 # missing/forbidden symbol instead of silently shipping a wrong image.
 
+# --- Package manager ----------------------------------------------------------
+# LEDE master defaults to APK. Pin it explicitly so an upstream default change
+# cannot silently select opkg, and keep the openssl variant used since a97620f.
+CONFIG_USE_APK=y
+CONFIG_PACKAGE_apk-openssl=y
+# CONFIG_PACKAGE_apk-mbedtls is not set
+# CONFIG_PACKAGE_opkg is not set
+
 # --- Target ------------------------------------------------------------------
 # Custom-U-Boot 110m layout (one UBI). The -stock profile is the
 # ubi_kernel 30M + ubi 80M U-Boot default layout.
@@ -11,53 +19,21 @@ CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000=y
 # CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-stock is not set
 
 # --- LuCI base ----------------------------------------------------------------
+# Themes follow upstream defaults (Design + Bootstrap). LuCI is English-only:
+# patch-default-settings.sh drops default-settings' language-pack dependencies
+# and 99-router-defaults pins lang=en. See README.
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-app-firewall=y
 CONFIG_PACKAGE_luci-app-package-manager=y
-CONFIG_PACKAGE_luci-theme-bootstrap=y
-CONFIG_PACKAGE_luci-theme-argon=y
 CONFIG_PACKAGE_luci-proto-ppp=y
 CONFIG_PACKAGE_luci-proto-ipv6=y
-CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
-CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
-# Old package-manager names; no longer exist in luci openwrt-25.12.
-# CONFIG_PACKAGE_luci-app-opkg is not set
-# CONFIG_PACKAGE_luci-i18n-opkg-zh-cn is not set
-# CONFIG_PACKAGE_luci-theme-design is not set
 
 # --- Proxy plugins -------------------------------------------------------------
-# ssr-plus with Xray only; VLESS/REALITY are features of the single xray-core
-# binary. Other engines are off (dns2tcp/microsocks/ipt2socks are hard UI
-# dependencies, not engines).
-CONFIG_PACKAGE_luci-app-ssr-plus=y
-CONFIG_PACKAGE_xray-core=y
-# Xray's built-in NaiveProxy/Cronet outbound is not wanted.
-# CONFIG_XRAY_CORE_NAIVE is not set
-CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Xray=y
-CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_NONE_Client=y
-CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_NONE_Server=y
-CONFIG_PACKAGE_luci-app-ssr-plus_Nftables_Transparent_Proxy=y
+# OpenWrt-momo from the momo feed; sing-box is baked by the workflow.
+CONFIG_PACKAGE_momo=y
+CONFIG_PACKAGE_luci-app-momo=y
+# CONFIG_PACKAGE_sing-box is not set
 
-# Force every optional engine/feature off.
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Client is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Server is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_ShadowsocksR_Libev_Client is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_ShadowsocksR_Libev_Server is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Simple_Obfs is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_V2ray_Plugin is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_NONE_V2RAY is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Http_Proxy is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Mihomo is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_GeoData is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Kcptun is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_NaiveProxy is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Shadow_TLS is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_ChinaDNS_NG is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_MosDNS is not set
-# CONFIG_PACKAGE_luci-app-ssr-plus_Iptables_Transparent_Proxy is not set
-
-CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn=y
 # OpenClash from the luci feed; mihomo is baked by the workflow.
 CONFIG_PACKAGE_luci-app-openclash=y
 
@@ -76,11 +52,16 @@ CONFIG_PACKAGE_ipset=y
 CONFIG_PACKAGE_firewall4=y
 CONFIG_PACKAGE_nftables-json=y
 CONFIG_PACKAGE_kmod-tun=y
+CONFIG_PACKAGE_kmod-dummy=y
 CONFIG_PACKAGE_kmod-inet-diag=y
+CONFIG_PACKAGE_kmod-netlink-diag=y
 CONFIG_PACKAGE_kmod-nft-tproxy=y
 CONFIG_PACKAGE_kmod-nft-fullcone=y
 CONFIG_PACKAGE_kmod-nft-nat=y
 CONFIG_PACKAGE_kmod-nft-socket=y
+# cgroupv2 socket matching used by momo hijack.ut for router_proxy loop prevention.
+CONFIG_KERNEL_CGROUPS=y
+CONFIG_KERNEL_CGROUP_BPF=y
 
 # --- WiFi ----------------------------------------------------------------------
 # Smallest wpad with WPA2/WPA3-Personal (SAE), 802.11r and 802.11w.

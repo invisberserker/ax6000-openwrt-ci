@@ -16,7 +16,7 @@ s.addremove = false
 o = s:option(ListValue, "mode", translate("Mode"))
 o:value("off", translate("Off (direct internet)"))
 o:value("openclash", translate("OpenClash (mihomo)"))
-o:value("xray", translate("Xray (ssr-plus)"))
+o:value("momo", translate("Momo (sing-box)"))
 o.rmempty = false
 
 btn = s:option(Button, "_rerun", translate("Re-run switch"))
@@ -24,7 +24,7 @@ btn.inputtitle = translate("Run")
 btn.inputstyle = "apply"
 btn.write = function(self, section)
 	local mode = self.map.uci:get("proxy_switch", "main", "mode") or "off"
-	if mode ~= "off" and mode ~= "openclash" and mode ~= "xray" then
+	if mode ~= "off" and mode ~= "openclash" and mode ~= "momo" then
 		mode = "off"
 	end
 
@@ -46,7 +46,7 @@ end
 --    never runs and the rpcd session delta survives -> the "Unsaved Changes"
 --    indicator the user has to clear by saving again elsewhere;
 --  - any child writing to the inherited CGI stdout corrupts the response
---    headers, which is exactly what the OpenClash/ssr-plus init scripts do.
+--    headers, which is exactly what the OpenClash/Momo init scripts do.
 -- With apply_on_parse = false the two tiny uci configs are committed and
 -- applied synchronously (milliseconds), the delta is purged and the slow work
 -- is moved to on_after_apply, which then forks it detached.
@@ -54,7 +54,7 @@ m.apply_on_parse = false
 
 function m.on_after_apply(self)
 	local mode = self.uci:get("proxy_switch", "main", "mode") or "off"
-	if mode ~= "off" and mode ~= "openclash" and mode ~= "xray" then
+	if mode ~= "off" and mode ~= "openclash" and mode ~= "momo" then
 		mode = "off"
 	end
 

@@ -27,12 +27,11 @@ function action_status()
 	end
 
 	-- OpenClash runs the mihomo core through the /etc/openclash/clash symlink,
-	-- so its comm is "clash"; ssr-plus starts Xray through ln_start_bin as
-	-- /var/etc/ssrplus/bin/v2ray, so its comm is "v2ray".
+	-- so its comm is "clash"; Momo runs /usr/bin/sing-box directly, so its
+	-- comm is "sing-box".
 	local clash = comm_running("clash") or comm_running("clash_meta")
 		or comm_running("mihomo")
-	local xray  = comm_running("xray") or comm_running("v2ray")
-		or comm_running("ssr-retcp")
+	local momo  = comm_running("sing-box")
 
 	local busy = false
 	local lf = io.open("/var/lock/proxy-switch.lock/pid", "r")
@@ -48,10 +47,10 @@ function action_status()
 	local mode = uci:get("proxy_switch", "main", "mode") or "off"
 	local running = false
 	if mode == "openclash" then running = clash
-	elseif mode == "xray" then running = xray end
+	elseif mode == "momo" then running = momo end
 
 	local state = { mode = mode, running = running, busy = busy,
-		clash = clash, xray = xray }
+		clash = clash, momo = momo }
 
 	local sf = io.open("/tmp/proxy-switch.state", "r")
 	if sf then

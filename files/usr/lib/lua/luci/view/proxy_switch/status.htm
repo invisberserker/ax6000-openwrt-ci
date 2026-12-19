@@ -18,7 +18,7 @@
 	var names   = {
 		off:      '<%:Off (direct internet)%>',
 		openclash:'<%:OpenClash (mihomo)%>',
-		xray:     '<%:Xray (ssr-plus)%>'
+		momo:     '<%:Momo (sing-box)%>'
 	};
 
 	function render(d) {
@@ -27,8 +27,8 @@
 
 		if (d.mode === 'off') {
 			txt = '<%:Mode%>: ' + label;
-			color = d.clash || d.xray ? '#b06000' : '#1a7a1a';
-			if (d.clash || d.xray)
+			color = d.clash || d.momo ? '#b06000' : '#1a7a1a';
+			if (d.clash || d.momo)
 				txt += ' &mdash; <%:a proxy core is still running%>';
 		} else {
 			txt = '<%:Mode%>: ' + label + ' &mdash; ' +
@@ -47,8 +47,8 @@
 
 		if (!d.busy && d.mode !== 'off' && !d.running) {
 			hintEl.style.display = '';
-			if (d.mode === 'xray')
-				hintEl.innerHTML = '<a href="<%=url("admin", "services", "shadowsocksr", "log")%>"><%:Open the ssr-plus log to see why Xray did not start%></a>';
+			if (d.mode === 'momo')
+				hintEl.innerHTML = '<a href="<%=url("admin", "services", "momo", "log")%>"><%:Open Momo -> Log to see why sing-box did not start%></a>';
 			else
 				hintEl.innerHTML = '<%:Open OpenClash -> Overview -> Start Log to see why the core did not start%>';
 		} else {

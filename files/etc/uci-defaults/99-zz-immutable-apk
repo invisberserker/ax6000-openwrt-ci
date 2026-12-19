@@ -1,0 +1,13 @@
+#!/bin/sh
+# Clear the remote APK feed lists on first boot / upgrade. This is a policy
+# against accidental or stale package installs (kernel modules must match this
+# image's kernel and package ABI), not a filesystem lock: root can still install
+# a local .apk with `apk add --no-network /tmp/pkg.apk` (see the README section
+# "Runtime APK installs and overlay budget"). Runtime installs land in the UBIFS
+# overlay, compete with OpenClash providers and proxy caches for its ~36.6 MiB,
+# and do not survive a keep-settings sysupgrade — rebuild for permanent changes.
+
+[ -f /etc/apk/repositories.d/distfeeds.list ] && \
+	: > /etc/apk/repositories.d/distfeeds.list
+
+exit 0

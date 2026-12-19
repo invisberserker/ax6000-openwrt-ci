@@ -25,45 +25,43 @@ forbid() {
 # Target / storage
 require TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000
 
+# Package manager: APK only. The seed pins these, but keep the check here so a
+# future LEDE default change or seed edit cannot silently bring opkg back.
+require USE_APK
+require PACKAGE_apk-openssl
+forbid PACKAGE_apk-mbedtls
+forbid PACKAGE_opkg
+
 # LuCI / package manager / PPPoE
 require PACKAGE_luci
 require PACKAGE_luci-app-firewall
 require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
-require PACKAGE_luci-theme-bootstrap
-require PACKAGE_luci-theme-argon
-require PACKAGE_luci-i18n-base-zh-cn
-require PACKAGE_luci-i18n-firewall-zh-cn
-require PACKAGE_luci-i18n-package-manager-zh-cn
-require PACKAGE_luci-i18n-ssr-plus-zh-cn
+
+# LuCI is English-only: no language catalogs or translation packages.
+# This is the PRECOMPILE gate: it runs before make download/compile, so a
+# selected LUCI_LANG_* or luci-i18n-* package fails the run before any build.
+if grep -qE '^CONFIG_LUCI_LANG_[A-Za-z0-9_]+=[ym]$' "$CFG"; then
+	echo "verify-config: forbidden LuCI language catalog selected" >&2
+	fail=1
+fi
+if grep -qE '^CONFIG_PACKAGE_luci-i18n-[^=]+=[ym]$' "$CFG"; then
+	echo "verify-config: forbidden LuCI translation package selected" >&2
+	fail=1
+fi
 
 # OpenClash + mihomo (binary is baked by the workflow)
 require PACKAGE_luci-app-openclash
+forbid PACKAGE_mihomo
 
-# ssr-plus + Xray, with no other proxy engine selected
-require PACKAGE_luci-app-ssr-plus
-require PACKAGE_xray-core
-forbid XRAY_CORE_NAIVE
-require PACKAGE_luci-app-ssr-plus_INCLUDE_Xray
-require PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_NONE_Client
-require PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_NONE_Server
-require PACKAGE_luci-app-ssr-plus_Nftables_Transparent_Proxy
-forbid PACKAGE_luci-app-ssr-plus_Iptables_Transparent_Proxy
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Client
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Rust_Server
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_ShadowsocksR_Libev_Client
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_ShadowsocksR_Libev_Server
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_Simple_Obfs
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Shadowsocks_V2ray_Plugin
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_NONE_V2RAY
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Http_Proxy
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Mihomo
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_GeoData
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Shadow_TLS
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_Kcptun
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_NaiveProxy
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_ChinaDNS_NG
-forbid PACKAGE_luci-app-ssr-plus_INCLUDE_MosDNS
+# OpenWrt-momo + sing-box (binary is baked by the workflow)
+require PACKAGE_momo
+require PACKAGE_luci-app-momo
+forbid PACKAGE_sing-box
+
+# ssr-plus / Xray are excluded in this flavor
+forbid PACKAGE_luci-app-ssr-plus
+forbid PACKAGE_xray-core
 
 # DNS / firewall / proxy kmods
 require PACKAGE_dnsmasq-full
@@ -75,24 +73,30 @@ forbid PACKAGE_dnsmasq
 require PACKAGE_firewall4
 require PACKAGE_nftables-json
 require PACKAGE_kmod-tun
+require PACKAGE_kmod-dummy
 require PACKAGE_kmod-inet-diag
+require PACKAGE_kmod-netlink-diag
 require PACKAGE_kmod-nft-tproxy
 require PACKAGE_kmod-nft-fullcone
 require PACKAGE_kmod-nft-nat
 require PACKAGE_kmod-nft-socket
+# cgroupv2 socket matching used by momo hijack.ut for router_proxy loop prevention.
+require KERNEL_CGROUPS
+require KERNEL_CGROUP_BPF
 # Software/hardware flow offload (fastpath toggled by the proxy switch).
 require PACKAGE_kmod-nft-offload
 require PACKAGE_kmod-nf-flow
 
-# Hidden runtime glue: rpcd provides the ubus "uci" object that
-# luci.model.uci uses in LuCI 25.12 (ssr-plus' gen_config.lua depends on it),
-# and these Lua libs are the rest of that script's runtime environment.
+# Hidden runtime glue: rpcd + ucode modules used by LuCI and momo's
+# mixin/hijack/rpcd scripts.
 require PACKAGE_rpcd
+require PACKAGE_rpcd-mod-ucode
 require PACKAGE_libubus-lua
-require PACKAGE_libuci-lua
 require PACKAGE_luci-lib-jsonc
 require PACKAGE_luci-lib-nixio
-require PACKAGE_lua-neturl
+require PACKAGE_ucode-mod-fs
+require PACKAGE_ucode-mod-ubus
+require PACKAGE_ucode-mod-uci
 
 # WiFi / device
 require PACKAGE_wpad-basic-mbedtls
@@ -145,9 +149,7 @@ forbid PACKAGE_luci-app-accesscontrol
 forbid PACKAGE_luci-app-turboacc
 forbid PACKAGE_coremark
 forbid PACKAGE_kmod-veth
-forbid PACKAGE_luci-theme-design
 forbid PACKAGE_luci-app-opkg
-forbid PACKAGE_luci-i18n-opkg-zh-cn
 
 if [ "$fail" -ne 0 ]; then
 	echo "verify-config: FAILED" >&2

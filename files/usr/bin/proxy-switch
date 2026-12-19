@@ -1,7 +1,7 @@
 #!/bin/sh
 # Switch the active proxy safely. Called detached from LuCI
 # (Services -> Proxy Switch); manual use:
-#   proxy-switch openclash|xray|off
+#   proxy-switch openclash|momo|off
 #
 # Stops both cores, waits for them to exit, rebuilds dnsmasq/firewall state and
 # starts the selected proxy. It also enables/disables the flow-offload fastpath
@@ -19,9 +19,9 @@ exec </dev/null
 MODE="${1:-}"
 FORCE="${2:-}"
 case "$MODE" in
-	openclash|xray|off) ;;
+	openclash|momo|off) ;;
 	*)
-		echo "usage: proxy-switch openclash|xray|off" >&2
+		echo "usage: proxy-switch openclash|momo|off" >&2
 		exit 1
 		;;
 esac
@@ -80,28 +80,23 @@ set_offload() {
 OLD_MODE="$(uci_get mode)"
 log "switch requested: old=$OLD_MODE new=$MODE"
 
-# Persist the choice and the boot-time state before stopping anything, so the
-# stop routines see the final enable flags and clean their DNS/nft state.
+# Persist the choice and boot-time rc.d enable state first.
 uci set proxy_switch.main.mode="$MODE"
 case "$MODE" in
 	openclash)
-		uci set openclash.config.enable=1
 		/etc/init.d/openclash enable 2>/dev/null
-		/etc/init.d/shadowsocksr disable 2>/dev/null
+		/etc/init.d/momo disable 2>/dev/null
 		;;
-	xray)
-		uci set openclash.config.enable=0
+	momo)
 		/etc/init.d/openclash disable 2>/dev/null
-		/etc/init.d/shadowsocksr enable 2>/dev/null
+		/etc/init.d/momo enable 2>/dev/null
 		;;
 	off)
-		uci set openclash.config.enable=0
 		/etc/init.d/openclash disable 2>/dev/null
-		/etc/init.d/shadowsocksr disable 2>/dev/null
+		/etc/init.d/momo disable 2>/dev/null
 		;;
 esac
 uci commit proxy_switch
-uci commit openclash
 
 # Reconcile the fastpath with the requested mode. This runs even when the mode
 # did not change, so pressing Run again fixes manual offload toggles.
@@ -115,17 +110,6 @@ if [ "$CUR_OFFLOAD" != "$WANT_OFFLOAD" ] || [ "$CUR_OFFLOAD_HW" != "$WANT_OFFLOA
 	log "fastpath reconciled: flow_offloading=$WANT_OFFLOAD flow_offloading_hw=$WANT_OFFLOAD"
 fi
 
-# luci-app-ssr-plus registers its "config.change -> restart" trigger through
-# /etc/init.d/ucitrack, which only picks up *enabled* non-procd services.
-# 99-proxy-defaults deliberately keeps /etc/init.d/shadowsocksr disabled at
-# boot (its boot() ignores any enable flag), so the trigger is not registered
-# on a fresh boot. Refresh the trigger table now that we just enabled the
-# service, otherwise "Save & Apply" in the ssr-plus pages writes uci but never
-# restarts the daemon - which is what made the page stay at NOT RUNNING.
-if [ "$MODE" = "xray" ]; then
-	/etc/init.d/ucitrack restart >/dev/null 2>&1
-fi
-
 # A core is any process the two apps start for the actual proxy engine.
 # Comm-name matching (pgrep -x) is used on purpose: a cmdline match (pgrep -f)
 # can hit the very shell/agent whose argv contains the pattern.
@@ -134,13 +118,7 @@ core_pids() {
 		pgrep -x clash 2>/dev/null
 		pgrep -x clash_meta 2>/dev/null
 		pgrep -x mihomo 2>/dev/null
-		pgrep -x xray 2>/dev/null
-		pgrep -x v2ray 2>/dev/null
-		pgrep -x ssr-retcp 2>/dev/null
-		pgrep -x ssr-redir 2>/dev/null
-		pgrep -x ss-local 2>/dev/null
-		pgrep -x ssr-local 2>/dev/null
-		pgrep -f '/var/etc/ssrplus/bin/' 2>/dev/null
+		pgrep -x sing-box 2>/dev/null
 	} | sort -u
 }
 
@@ -148,8 +126,8 @@ clash_running() {
 	pgrep -x clash >/dev/null 2>&1 || pgrep -x clash_meta >/dev/null 2>&1 || pgrep -x mihomo >/dev/null 2>&1
 }
 
-xray_running() {
-	pgrep -x xray >/dev/null 2>&1 || pgrep -x v2ray >/dev/null 2>&1 || pgrep -x ssr-retcp >/dev/null 2>&1 || pgrep -f '/var/etc/ssrplus/bin/' >/dev/null 2>&1
+momo_running() {
+	pgrep -x sing-box >/dev/null 2>&1
 }
 
 # Skip the disruptive part when nothing actually changes and the selected
@@ -164,11 +142,27 @@ if [ "$OLD_MODE" = "$MODE" ] && [ "$FORCE" != "force" ]; then
 		openclash)
 			clash_running && already=1
 			;;
-		xray)
-			xray_running && already=1
+		momo)
+			momo_running && already=1
 			;;
 	esac
 	if [ "$already" = "1" ]; then
+		case "$MODE" in
+			openclash)
+				uci set openclash.config.enable=1
+				uci set momo.config.enabled=0
+				;;
+			momo)
+				uci set openclash.config.enable=0
+				uci set momo.config.enabled=1
+				;;
+			off)
+				uci set openclash.config.enable=0
+				uci set momo.config.enabled=0
+				;;
+		esac
+		uci commit openclash
+		uci commit momo
 		if [ "$OFFLOAD_CHANGED" = "1" ]; then
 			/etc/init.d/firewall restart >/dev/null 2>&1
 			log "fastpath applied without restarting the proxy"
@@ -179,9 +173,20 @@ if [ "$OLD_MODE" = "$MODE" ] && [ "$FORCE" != "force" ]; then
 	fi
 fi
 
+# Before stopping and restarting dnsmasq/firewall, keep momo.config.enabled=0 so
+# /etc/momo/scripts/firewall_include.sh does not insert duplicate comment "momo"
+# rules into fw4 during `firewall restart` before `momo start` runs.
+case "$MODE" in
+	openclash) uci set openclash.config.enable=1 ;;
+	*)         uci set openclash.config.enable=0 ;;
+esac
+uci set momo.config.enabled=0
+uci commit openclash
+uci commit momo
+
 # Stop both. Their stop routines remove their own DNS snippets and nft chains.
 /etc/init.d/openclash stop >/dev/null 2>&1
-/etc/init.d/shadowsocksr stop >/dev/null 2>&1
+/etc/init.d/momo stop >/dev/null 2>&1
 
 # Wait for the cores to exit before rebuilding the firewall/DNS state.
 i=0
@@ -216,8 +221,10 @@ case "$MODE" in
 		run_start /etc/init.d/openclash start >>"$LOG" 2>&1
 		rc=$?
 		;;
-	xray)
-		run_start /etc/init.d/shadowsocksr start >>"$LOG" 2>&1
+	momo)
+		uci set momo.config.enabled=1
+		uci commit momo
+		run_start /etc/init.d/momo start >>"$LOG" 2>&1
 		rc=$?
 		;;
 	off)
@@ -226,14 +233,14 @@ case "$MODE" in
 esac
 
 # Give the daemon a moment to bind its ports, then report what is really up.
-# A few retries because Xray/OpenClash may need a second or two after the init
+# A few retries because Momo/OpenClash may need a second or two after the init
 # script returns.
 running=0
 n=0
 while [ "$n" -lt 10 ]; do
 	case "$MODE" in
 		openclash) clash_running && { running=1; break; } ;;
-		xray)      xray_running  && { running=1; break; } ;;
+		momo)      momo_running  && { running=1; break; } ;;
 		off)       break ;;
 	esac
 	sleep 1
@@ -248,9 +255,10 @@ if [ "$MODE" != "off" ] && [ "$running" = "0" ]; then
 			tail -n 40 /tmp/openclash_start.log 2>/dev/null >>"$LOG"
 			tail -n 20 /tmp/openclash.log 2>/dev/null >>"$LOG"
 			;;
-		xray)
-			log "---- tail of /var/log/ssrplus.log ----"
-			tail -n 40 /var/log/ssrplus.log 2>/dev/null >>"$LOG"
+		momo)
+			log "---- tail of Momo logs (/var/log/momo) ----"
+			tail -n 40 /var/log/momo/app.log 2>/dev/null >>"$LOG"
+			tail -n 40 /var/log/momo/core.log 2>/dev/null >>"$LOG"
 			;;
 	esac
 	[ "$rc" = "0" ] && rc=1
