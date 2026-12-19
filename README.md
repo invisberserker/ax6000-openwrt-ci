@@ -28,7 +28,7 @@ Proxy Switch page/helper in `files/`.
 | **APK pinned explicitly** (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out if upstream flips again. |
 | **Remote APK feeds cleared; local `.apk` still allowed** | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk upgrade` cannot pull packages for another snapshot/kernel ABI. Local `apk add --no-network /tmp/pkg.apk` still works (policy, not a lock). |
 | **Cores, geodata and dashboards baked read-only** | 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and ~10.6 MiB of dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; Update Dashboard cannot write there. |
-| **Dashboards resolved at build time, not feed bundles** | OpenClash's feed source tree ships year-old UI snapshots. Each build resolves the latest MetaCubeXD release and the latest Yacd-meta release (built from its tag source) and records version, commit and hashes in `sources.lock`; zashboard is archived and dropped sing-box support. |
+| **Dashboards resolved at build time, not feed bundles** | OpenClash's feed source tree ships year-old UI snapshots. Each build resolves the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions, commits and hashes are recorded in `sources.lock`; zashboard is archived and dropped sing-box support. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors or changed dashboard defaults; `verify-precompile.sh` asserts the expected contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
 | **LuCI theme follows upstream defaults** (Design, with Bootstrap) | Actively maintained; opting out kept breaking when new Design defaults were added. Size is not a functional requirement. |
 | **LuCI English-only** (no translation packages) | No translation requirement; `default-settings` would pull `LUCI_LANG_zh_Hans`. First boot pins `lang=en`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. The static dashboards keep their own upstream JS locale strings; no LuCI translation packages are added for them. |
@@ -58,9 +58,10 @@ Two workflows live on `master`:
   `.github/workflows/openwrt-build-classic.yml`, the OpenClash + SSR-Plus flavor.
   The file is kept on `master` (identical to `classic-flavor`) so GitHub exposes
   **Run workflow**, but the build runs from the `classic-flavor` branch; its guard
-  rejects `master` and other trees. Classic keeps its original behavior (no Momo
-  or dashboard migration), with its own pre-compile verifier and manifest checks
-  aligned with the default build's robustness.
+  rejects `master` and other trees. Classic keeps its SSR-Plus/Xray stack (no
+  Momo) and shares the same build-time MetaCubeXD dashboard/read-only hardening
+  as Momo, with its own pre-compile verifier and manifest checks aligned with
+  the default build's robustness.
 
 Run either from Actions → the workflow → **Run workflow**. The only input is `lede_ref`
 (default `master`; pin a full commit SHA for a rollback build); feeds still come from
@@ -75,23 +76,24 @@ missing/wrong core or dashboard, or mismatched sysupgrade `BOARD`.
 
 ### Dashboards at build time
 
-There are **no dashboard pins in the workflow**. Each run resolves the latest upstream
-release and records exactly what it used:
+There are **no dashboard pins in the workflow**. Both flavors resolve the latest
+MetaCubeXD release; Momo also resolves the latest Yacd-meta release, and each run records
+exactly what it used:
 
 - **MetaCubeXD:** latest GitHub release tag → `compressed-dist.tgz`; its SHA256 is
-  recorded in `metacubexd.pin` and `sources.lock`.
-- **Yacd-meta:** latest GitHub release tag → tag commit → immutable source archive;
+  recorded in `metacubexd.pin` and `sources.lock` (both flavors).
+- **Yacd-meta (Momo):** latest GitHub release tag → tag commit → immutable source archive;
   `package.json` supplies the version and required Bun version. The matching Bun
   binary is downloaded automatically when the installed one differs. Built with
   `bun install --frozen-lockfile && bun --bun run build` (Bun runtime forced so Vite
   output does not depend on whether Node is on PATH); `yacd-meta.pin` records the
   version, commit, source SHA256, Bun version, built-tree hash and archive URL.
 
-`sources.lock` carries `metacubexd_version/sha256/url` and
+`sources.lock` carries `metacubexd_version/sha256/url` (both flavors), and on Momo also
 `yacd_meta_version/commit/source_sha256/bun_version/bundle_sha256/url`; release notes
 show the resolved versions. `verify-precompile.sh` checks the baked UIs against those
 pin files. To replay a specific build, pass optional overrides to the bake scripts
-(`METACUBEXD_VERSION=v1.280.2`, or `YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=<commit>`);
+(`METACUBEXD_VERSION=v1.280.2`, or on Momo `YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=<commit>`);
 the workflow itself always takes the latest releases.
 
 **Why Yacd-meta is built from source:** its releases have **no frontend assets**, only
