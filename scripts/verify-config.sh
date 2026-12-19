@@ -39,6 +39,8 @@ require PACKAGE_luci-app-package-manager
 require PACKAGE_luci-proto-ppp
 
 # LuCI is English-only: no language catalogs or translation packages.
+# This is the PRECOMPILE gate: it runs before make download/compile, so a
+# selected LUCI_LANG_* or luci-i18n-* package fails before any build.
 if grep -qE '^CONFIG_LUCI_LANG_[A-Za-z0-9_]+=[ym]$' "$CFG"; then
 	echo "verify-config: forbidden LuCI language catalog selected" >&2
 	fail=1
@@ -50,9 +52,14 @@ fi
 
 # OpenClash + mihomo (binary is baked by the workflow)
 require PACKAGE_luci-app-openclash
+forbid PACKAGE_mihomo
 
-# ssr-plus + Xray, with no other proxy engine selected
+# ssr-plus + Xray, with no other proxy engine selected; Momo/sing-box and the
+# feed mihomo/sing-box packages stay out of this fallback flavor.
 require PACKAGE_luci-app-ssr-plus
+forbid PACKAGE_luci-app-momo
+forbid PACKAGE_momo
+forbid PACKAGE_sing-box
 require PACKAGE_xray-core
 forbid XRAY_CORE_NAIVE
 require PACKAGE_luci-app-ssr-plus_INCLUDE_Xray

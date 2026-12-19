@@ -1,9 +1,10 @@
-name: Build lede for Redmi AX6000 (APK)
+name: "Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus)"
 
-# This file is also kept on master so GitHub exposes the "Run workflow" button:
-# Actions only offers manual dispatch for workflows present on the default
-# branch. Select apk-migration under "Use workflow from"; the guard in the build
-# job refuses to run against the old master tree.
+# Fallback flavor: the original OpenClash + SSR-Plus build on the APK package
+# manager. This file is also kept on master so GitHub exposes the "Run
+# workflow" button: Actions only offers manual dispatch for workflows present
+# on the default branch. Select apk-migration under "Use workflow from"; the
+# guard in the build job refuses master and any other tree.
 on:
   workflow_dispatch:
     inputs:
@@ -37,14 +38,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Require the APK migration tree
+      - name: Require the apk-migration fallback tree
         run: |
           set -euo pipefail
-          if ! grep -qx 'CONFIG_USE_APK=y' configs/ax6000.seed; then
-            echo "This workflow must run on apk-migration; select it under 'Use workflow from'." >&2
+          if ! grep -qx 'CONFIG_USE_APK=y' configs/ax6000.seed \
+            || ! grep -qx 'CONFIG_PACKAGE_luci-app-ssr-plus=y' configs/ax6000.seed \
+            || grep -qx 'CONFIG_PACKAGE_luci-app-momo=y' configs/ax6000.seed \
+            || ! grep -q '^src-git helloworld ' configs/feeds.conf; then
+            echo "This workflow must run on the apk-migration fallback tree (OpenClash + SSR-Plus); select apk-migration under 'Use workflow from'." >&2
             exit 1
           fi
           test -f files/etc/uci-defaults/99-zz-immutable-apk
+          test -f scripts/verify-precompile.sh
 
       - name: Free disk space
         run: |
@@ -175,6 +180,12 @@ jobs:
           ls -lh files/etc/openclash/core/clash_meta
           echo "- mihomo ${MIHOMO_VERSION} baked uncompressed at /etc/openclash/core/clash_meta" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify upstream contracts and baked core (pre-compile)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/verify-precompile.sh . 2>&1 | tee verify-precompile.log
+
       - name: Load and verify config
         working-directory: openwrt
         run: |
@@ -250,7 +261,8 @@ jobs:
         working-directory: openwrt
         run: |
           set -euo pipefail
-          ../scripts/verify-manifest.sh bin/targets/mediatek/filogic
+          ../scripts/verify-manifest.sh bin/targets/mediatek/filogic | tee verify-manifest.log
+          grep -E 'verify-manifest: (image|UBI |baked )' verify-manifest.log | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
           cp diffconfig.txt bin/targets/mediatek/filogic/
           ls -lh bin/targets/mediatek/filogic/*sysupgrade* bin/targets/mediatek/filogic/SHA256SUMS
 
@@ -263,6 +275,8 @@ jobs:
             openwrt/build.log
             openwrt/sources.lock
             openwrt/diffconfig.txt
+            openwrt/verify-precompile.log
+            openwrt/verify-manifest.log
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -296,6 +310,8 @@ jobs:
             openwrt/.config
             openwrt/diffconfig.txt
             openwrt/verify-config.log
+            openwrt/verify-precompile.log
+            openwrt/verify-manifest.log
             openwrt/logs/
           if-no-files-found: ignore
           include-hidden-files: true

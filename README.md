@@ -60,22 +60,25 @@ want your own values.
 
 ## Build
 
-Actions → **Build lede for Redmi AX6000 (APK)** → **Run workflow**.
+Actions → **Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus)** →
+**Run workflow**.
 
 - The only input is `lede_ref` (default `master`); pin a full commit SHA for a
   rollback build. Feeds still come from current heads.
-- While the APK migration is validated on its own branch, use
+- This is the original OpenClash + SSR-Plus fallback tree. Use
   `.github/workflows/openwrt-build-apk.yml`; it publishes `apk-build-*` releases
-  so test builds cannot collide with master's `build-*` tags. The file is also
-  kept on master so the Actions tab exposes **Run workflow**; choose
-  `apk-migration` under “Use workflow from”. Running it against master fails
-  fast before the build.
+  so builds cannot collide with the default `momo-build-*` releases on master.
+  The file is kept on master (identical to `apk-migration`) so the Actions tab
+  exposes **Run workflow**; choose `apk-migration` under “Use workflow from”.
+  Its guard rejects `master` and other trees before any build step.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
-  English-only LuCI, OpenClash core-chown guard),
-  bakes the pinned mihomo core, records the exact lede/feed/repo/mihomo
-  revisions and package manager in `sources.lock`, and fails on a
-  missing/forbidden package, over-size image or mismatched sysupgrade `BOARD`.
+  English-only LuCI, OpenClash core-chown guard), bakes the pinned mihomo core,
+  runs `scripts/verify-precompile.sh` before `make download`, records the exact
+  lede/feed/repo/mihomo revisions and package manager in `sources.lock`, and
+  fails on a missing/forbidden package, pre-compile contract drift, over-size
+  image/UBI headroom, missing or misowned core/dashboard, feed-clear/keep guard
+  drift, English-only regression, or mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
@@ -398,11 +401,12 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 The GitHub workflow is the authoritative recipe. A rough manual build uses the
 same repo files: clone lede, run `scripts/patch-default-settings.sh` and
 `scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
-feeds, bake the mihomo core the same way the workflow does, then
-`make defconfig`, `make download`, `make -j$(nproc)` and
-`scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
-listed in the workflow's “Install build dependencies” step. On a small VM use
-fewer jobs to avoid OOM during Go/Ruby builds.
+feeds, apply `scripts/patch-openclash-init.sh`, bake the mihomo core the same
+way the workflow does, run `scripts/verify-precompile.sh .` and
+`scripts/verify-config.sh .config` before `make download`, then
+`make -j$(nproc)` and `scripts/verify-manifest.sh bin/targets/mediatek/filogic`.
+Host packages are listed in the workflow's “Install build dependencies” step.
+On a small VM use fewer jobs to avoid OOM during Go/Ruby builds.
 
 ## Sources
 
