@@ -55,7 +55,7 @@ require PACKAGE_luci-app-openclash
 forbid PACKAGE_mihomo
 
 # ssr-plus + Xray, with no other proxy engine selected; Momo/sing-box and the
-# feed mihomo/sing-box packages stay out of this fallback flavor.
+# feed mihomo/sing-box packages stay out of this Classic flavor.
 require PACKAGE_luci-app-ssr-plus
 forbid PACKAGE_luci-app-momo
 forbid PACKAGE_momo

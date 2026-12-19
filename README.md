@@ -60,17 +60,17 @@ want your own values.
 
 ## Build
 
-Actions → **Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus)** →
-**Run workflow**.
+Actions → **Build lede for Redmi AX6000 (Classic: OpenClash + SSR-Plus)** → **Run
+workflow**.
 
 - The only input is `lede_ref` (default `master`); pin a full commit SHA for a
   rollback build. Feeds still come from current heads.
-- This is the original OpenClash + SSR-Plus fallback tree. Use
-  `.github/workflows/openwrt-build-apk.yml`; it publishes `apk-build-*` releases
-  so builds cannot collide with the default `momo-build-*` releases on master.
-  The file is kept on master (identical to `apk-migration`) so the Actions tab
-  exposes **Run workflow**; choose `apk-migration` under “Use workflow from”.
-  Its guard rejects `master` and other trees before any build step.
+- This is the Classic OpenClash + SSR-Plus flavor, maintained alongside the default
+  Momo build on master. Use `.github/workflows/openwrt-build-classic.yml`; it
+  publishes `classic-build-*` releases so builds cannot collide with the default
+  `momo-build-*` releases. The file is kept on master (identical to `classic-flavor`)
+  so the Actions tab exposes **Run workflow**; choose `classic-flavor` under “Use
+  workflow from”. Its guard rejects `master` and other trees before any build step.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
   English-only LuCI, OpenClash core-chown guard), bakes the pinned mihomo core,
@@ -82,11 +82,11 @@ Actions → **Build lede for Redmi AX6000 (APK fallback: OpenClash + SSR-Plus)**
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
 - Release tags and titles use the build date:
-  `apk-build-<date>-<run>-<attempt>` / `AX6000 APK firmware <date> <run>`; the
-  sysupgrade image is stamped the same way,
+  `classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>`;
+  the sysupgrade image is stamped the same way,
   `...-sysupgrade-<date>.bin`. The workflow records the date once before
   compiling, so tag, title, image name and `SHA256SUMS` always agree.
-- Artifacts are named `ax6000-apk-firmware-<run>-<attempt>`.
+- Artifacts are named `ax6000-classic-firmware-<run>-<attempt>`.
 
 `sources.lock` is a rollback record, not a forward-compatibility promise: a
 later feed snapshot is still a fresh build.
@@ -290,8 +290,8 @@ subscription, backup and update log messages).
 
 ### Pin a new mihomo version
 
-Edit the workflow you build with (`.github/workflows/openwrt-build-apk.yml` on
-the APK branch):
+Edit the workflow you build with (`.github/workflows/openwrt-build-classic.yml` on
+the `classic-flavor` branch):
 
 ```yaml
 env:

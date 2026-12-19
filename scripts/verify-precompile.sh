@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail-fast pre-compile verification for the apk-migration fallback build.
+# Fail-fast pre-compile verification for the Classic (OpenClash + SSR-Plus) build.
 #
 # Runs after feeds are patched and the mihomo core is baked, but BEFORE
 # make download/compile. It asserts the fallback's upstream and overlay
