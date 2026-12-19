@@ -1,0 +1,23 @@
+#!/bin/sh
+# Set the baked OpenClash dashboard after every package uci-defaults script has run.
+#
+# This image bakes a MetaCubeXD release read-only at
+# /rom/usr/share/openclash/ui/metacubexd. zashboard is no longer baked.
+#
+# Runs as zzz-* so it sorts after luci-openclash and 99-router-defaults. That
+# matters on "Keep settings" upgrades:
+#   - /etc/config/openclash is preserved, so an old default_dashboard=zashboard
+#     (or an empty/unknown value) can survive; point it at the dashboard that
+#     actually exists.
+# Serving from /rom also makes "Update Dashboard" fail read-only instead of
+# copying a second UI into the overlay; dashboard updates ship in a new image
+# (the latest MetaCubeXD release is resolved at build time).
+if [ -f /rom/usr/share/openclash/ui/metacubexd/index.html ]; then
+	uci -q get openclash.config >/dev/null 2>&1 || uci -q set openclash.config='openclash'
+	if [ "$(uci -q get openclash.config.default_dashboard 2>/dev/null)" != "metacubexd" ]; then
+		uci -q set openclash.config.default_dashboard='metacubexd'
+		uci -q commit openclash
+	fi
+fi
+
+exit 0

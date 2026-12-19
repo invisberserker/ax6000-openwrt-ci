@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Fail-fast pre-compile verification for the Classic (OpenClash + SSR-Plus) build.
+# Fail-fast pre-compile verification for the baked OpenClash dashboard and core.
 #
-# Runs after feeds are patched and the mihomo core is baked, but BEFORE
-# make download/compile. It asserts the fallback's upstream and overlay
-# contracts (OpenClash init core-chown patch, upstream-bundled default
-# dashboard, baked core, APK feed-clear/overlay guards), so upstream drift or a
-# skipped patch fails here instead of producing a broken image.
+# Runs after feeds are installed/patched and the mihomo core/dashboard are
+# baked, but BEFORE make download/compile. It asserts the upstream contracts our
+# dashboard and core patches rely on (so a feed/Makefile/logic change fails here
+# instead of producing a flashable image with a silently broken/duplicated/wrong
+# dashboard), and checks the patched scripts and baked assets. The post-build
+# image contents are additionally checked by scripts/verify-manifest.sh.
 #
 # Usage: scripts/verify-precompile.sh [openwrt-tree]   (default: .)
 set -euo pipefail
@@ -25,6 +26,44 @@ root = os.path.abspath(sys.argv[1])
 feeds = os.path.join(root, "feeds")
 files = os.path.join(root, "files")
 errors = []
+
+# Expected upstream/contract values. When an upstream release legitimately
+# changes one of these, update the value deliberately (and re-check the patch
+# scripts/README) instead of letting the image silently change dashboard.
+EXPECTED_OC_VERSION = "0.48.002"
+EXPECTED_OC_DEFAULT = "metacubexd"
+EXPECTED_OC_UI_PATH = "/rom/usr/share/openclash/ui"
+
+# Upstream OpenClash dashboard option contract (download script + yml_change.sh).
+OC_DOWNLOAD_OPTIONS = [
+    ("dashboard", "Dashboard", None,
+     "https://codeload.github.com/ayanamist/clash-dashboard/zip/refs/heads/gh-pages",
+     "clash-dashboard-gh-pages"),
+    ("dashboard", "Dashboard", "Meta",
+     "https://codeload.github.com/MetaCubeX/Razord-meta/zip/refs/heads/gh-pages",
+     "Razord-meta-gh-pages"),
+    ("yacd", "Yacd", None,
+     "https://codeload.github.com/haishanh/yacd/zip/refs/heads/gh-pages",
+     "yacd-gh-pages"),
+    ("yacd", "Yacd", "Meta",
+     "https://codeload.github.com/MetaCubeX/Yacd-meta/zip/refs/heads/gh-pages",
+     "Yacd-meta-gh-pages"),
+    ("zashboard", "Zashboard", None,
+     "https://codeload.github.com/Zephyruso/zashboard/zip/refs/heads/gh-pages-cdn-fonts",
+     "zashboard-gh-pages-cdn-fonts"),
+    ("metacubexd", "Metacubexd", None,
+     "https://codeload.github.com/MetaCubeX/metacubexd/zip/refs/heads/gh-pages",
+     "metacubexd-gh-pages"),
+]
+OC_YML_URLS = [o[3] for o in OC_DOWNLOAD_OPTIONS]
+OC_ALLOWED_DEFAULT_WRITERS = {
+    "root/etc/config/openclash",
+    "root/usr/share/openclash/yml_change.sh",
+    "root/www/luci-static/resources/openclash/js/status.js",
+    "luasrc/controller/openclash.lua",
+    "luasrc/view/openclash/switch_dashboard.htm",
+    "root/www/luci-static/resources/openclash/js/switch_dashboard.js",
+}
 
 
 def err(msg):
@@ -47,6 +86,42 @@ def walk_files(base):
             yield os.path.join(dirpath, name)
 
 
+def single_by_suffix(suffix, label, base=None, required=True):
+    base = base or feeds
+    matches = [p for p in walk_files(base) if p.replace(os.sep, "/").endswith(suffix)]
+    if required and len(matches) != 1:
+        shown = ", ".join(os.path.relpath(p, root) for p in matches[:8]) or "none"
+        err(f"{label}: expected exactly one *{suffix} under feeds, found {len(matches)}: {shown}")
+        return None
+    if len(matches) > 1:
+        shown = ", ".join(os.path.relpath(p, root) for p in matches[:8])
+        err(f"{label}: ambiguous *{suffix} ({len(matches)} matches): {shown}")
+        return None
+    return matches[0] if matches else None
+
+
+def require_file(path, label):
+    if not os.path.isfile(path):
+        err(f"{label}: missing {path}")
+        return False
+    return True
+
+
+def check_ui_refs(ui_dir, index_text, label):
+    """Every relative src/href in index.html must resolve to a file in the baked UI."""
+    for ref in re.findall(r'(?:src|href)="([^"]+)"', index_text):
+        if ref.startswith(("http://", "https://", "//", "data:", "#")):
+            continue
+        if ref.startswith("/"):
+            err(f"{label}: index.html uses root-absolute asset reference {ref!r}")
+            continue
+        clean = ref.split("#", 1)[0].split("?", 1)[0]
+        if not clean:
+            continue
+        if not os.path.isfile(os.path.join(ui_dir, clean)):
+            err(f"{label}: index.html references missing asset {ref!r}")
+
+
 def config_option_values(text, option):
     return re.findall(
         r"^\s*option\s+['\"]?" + re.escape(option) + r"['\"]?\s+['\"]?([^'\"\s]+)",
@@ -55,45 +130,101 @@ def config_option_values(text, option):
     )
 
 
+def read_pin(path):
+    data = {}
+    if not os.path.isfile(path):
+        return data
+    for line in read_text(path).splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            data[key.strip()] = value.strip()
+    return data
+
+
 # ---------------------------------------------------------------------------
-# OpenClash package: init core-chown patch and upstream dashboard bundle.
+# OpenClash: baked MetaCubeXD at /rom/usr/share/openclash/ui/metacubexd,
+# zashboard removed, read-only update/delete paths, drift guards.
 # ---------------------------------------------------------------------------
-inits = [
-    p
-    for p in walk_files(feeds)
-    if p.replace(os.sep, "/").endswith("/root/etc/init.d/openclash")
-    and "openclash" in p.lower()
-]
-init_path = None
-if len(inits) != 1:
+oc_yml = single_by_suffix(
+    "/root/usr/share/openclash/yml_change.sh", "OpenClash", required=False
+)
+if oc_yml is None:
     err(
-        "OpenClash: expected exactly one luci-app-openclash init script under feeds "
-        f"(found {len(inits)}: {inits}); review patch-openclash-init.sh"
+        "OpenClash: cannot locate luci-app-openclash feed "
+        "(expected .../root/usr/share/openclash/yml_change.sh); "
+        "feed layout changed, review patch-openclash-dashboard.sh"
     )
 else:
-    init_path = inits[0]
-    oc_pkg = init_path[: -len("/root/etc/init.d/openclash")]
+    oc_pkg = oc_yml[: -len("/root/usr/share/openclash/yml_change.sh")]
     oc_rel = lambda p: os.path.relpath(p, oc_pkg)
 
     required = [
         "Makefile",
-        "root/etc/init.d/openclash",
-        "root/etc/config/openclash",
         "root/usr/share/openclash/yml_change.sh",
+        "root/usr/share/openclash/openclash_download_dashboard.sh",
+        "root/etc/init.d/openclash",
+        "root/etc/uci-defaults/luci-openclash",
+        "root/etc/config/openclash",
+        "root/www/luci-static/resources/openclash/js/guide.js",
+        "root/www/luci-static/resources/openclash/js/status.js",
     ]
     files_ok = True
     for rel in required:
-        if not os.path.isfile(os.path.join(oc_pkg, rel)):
-            err(f"OpenClash: missing {rel} in {oc_rel(oc_pkg)}; review dashboard/core wiring")
+        if not require_file(os.path.join(oc_pkg, rel), "OpenClash"):
             files_ok = False
 
-    ui_root = os.path.join(oc_pkg, "root/usr/share/openclash/ui")
-    if not os.path.isdir(ui_root):
-        err("OpenClash: root/usr/share/openclash/ui directory missing; review bundled dashboard layout")
-        files_ok = False
+    ctrl_candidates = [
+        os.path.join(oc_pkg, rel)
+        for rel in (
+            "luasrc/controller/openclash.lua",
+            "root/usr/lib/lua/luci/controller/openclash.lua",
+        )
+        if os.path.isfile(os.path.join(oc_pkg, rel))
+    ]
+    if len(ctrl_candidates) != 1:
+        err(
+            "OpenClash: expected exactly one controller file "
+            "(luasrc/controller/openclash.lua), found "
+            f"{len(ctrl_candidates)}; review patch-openclash-dashboard.sh"
+        )
+        oc_ctrl = None
+    else:
+        oc_ctrl = ctrl_candidates[0]
 
+    settings_candidates = [
+        os.path.join(oc_pkg, rel)
+        for rel in (
+            "luasrc/model/cbi/openclash/settings.lua",
+            "root/usr/lib/lua/luci/model/cbi/openclash/settings.lua",
+        )
+        if os.path.isfile(os.path.join(oc_pkg, rel))
+    ]
+    if len(settings_candidates) != 1:
+        err(
+            "OpenClash: expected exactly one settings file "
+            "(luasrc/model/cbi/openclash/settings.lua), found "
+            f"{len(settings_candidates)}; review patch-openclash-dashboard.sh"
+        )
+        oc_settings = None
+    else:
+        oc_settings = settings_candidates[0]
+
+    # Feed-bundled dashboard snapshots must be gone: only the baked
+    # MetaCubeXD under files/usr/share/openclash/ui/metacubexd is served.
+    feed_ui = os.path.join(oc_pkg, "root/usr/share/openclash/ui")
+    if os.path.exists(feed_ui):
+        err(
+            "OpenClash feed still bundles a UI tree at root/usr/share/openclash/ui; "
+            "patch-openclash-dashboard.sh must remove it (baked UI is in files/)"
+        )
+    for path in walk_files(oc_pkg):
+        rel = oc_rel(path)
+        if rel.startswith("root/usr/share/openclash/") and os.path.basename(path) == "index.html":
+            err(f"OpenClash feed still ships a dashboard index.html: {rel}")
+
+    mk_path = os.path.join(oc_pkg, "Makefile")
     if files_ok:
-        mk = read_text(os.path.join(oc_pkg, "Makefile"))
+        mk = read_text(mk_path)
         for needle in (
             "$(CP) $(CURDIR)/root $(PKG_BUILD_DIR)",
             "$(CP) $(PKG_BUILD_DIR)/root/* $(1)/",
@@ -101,63 +232,296 @@ else:
             if needle not in mk:
                 err(
                     "OpenClash Makefile no longer contains expected rootfs copy "
-                    f"recipe `{needle}`; review init/config/dashboard install paths"
+                    f"recipe `{needle}`; review UI install and baked dashboard paths"
                 )
+        ver = re.search(r"^PKG_VERSION:=(\S+)\s*$", mk, re.M)
+        if not ver:
+            err("OpenClash Makefile: PKG_VERSION not found; review dashboard wiring")
+        elif ver.group(1) != EXPECTED_OC_VERSION:
+            err(
+                f"OpenClash package version changed (expected {EXPECTED_OC_VERSION}, "
+                f"found {ver.group(1)}); review default_dashboard/UI wiring and update "
+                "EXPECTED_OC_VERSION deliberately"
+            )
 
-        init = read_text(init_path)
+        yml = read_text(oc_yml)
+        if f"Value['external-ui'] = '{EXPECTED_OC_UI_PATH}'" not in yml:
+            err(f"OpenClash yml_change.sh: external-ui is not patched to {EXPECTED_OC_UI_PATH}")
+        if "Value['external-ui'] = '/usr/share/openclash/ui'" in yml:
+            err("OpenClash yml_change.sh: unpatched external-ui assignment still present")
+        if "Value['external-ui-name'] = default_dashboard" not in yml:
+            err("OpenClash yml_change.sh: external-ui-name is not default_dashboard; review dashboard selection")
         for needle in (
-            'CLASH="/etc/openclash/clash"',
-            "core is root-owned in squashfs",
+            'default_dashboard=$(uci_get_config "default_dashboard" || echo "metacubexd")',
+            'yacd_type=$(uci_get_config "yacd_type" || echo "Official")',
+            'dashboard_type=$(uci_get_config "dashboard_type" || echo "Official")',
+            "case default_dashboard",
         ):
-            if needle not in init:
-                err(
-                    f"OpenClash init: missing `{needle}` (run patch-openclash-init.sh; "
-                    "without the no-op chown the baked core copies into the overlay)"
-                )
+            if needle not in yml:
+                err(f"OpenClash yml_change.sh: missing expected dashboard selection contract: {needle!r}")
+        for branch in ("dashboard", "yacd", "metacubexd", "zashboard"):
+            if f"when '{branch}'" not in yml:
+                err(f"OpenClash yml_change.sh: missing `when '{branch}'` branch; review dashboard sources")
+        for url in OC_YML_URLS:
+            if f"'{url}'" not in yml:
+                err(f"OpenClash yml_change.sh: expected external-ui-url changed/missing: {url}")
+
+        init = read_text(os.path.join(oc_pkg, "root/etc/init.d/openclash"))
+        safe_new = "SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl"
+        if safe_new not in init:
+            err("OpenClash init: SAFE_PATHS does not include /rom/usr/share/openclash (mihomo will reject the /rom external-ui path)")
+        if "SAFE_PATHS=/usr/share/openclash:/etc/ssl" in init:
+            err("OpenClash init: unpatched SAFE_PATHS still present")
+        if "core is root-owned in squashfs" not in init:
+            err(
+                "OpenClash init: missing `core is root-owned in squashfs` "
+                "(run patch-openclash-init.sh; without the no-op chown the baked core copies into the overlay)"
+            )
         if re.search(r'(?m)^ {3}chown root:root "\$CLASH"\s*$', init):
             err("OpenClash init: unconditional `chown root:root \"$CLASH\"` still present; run patch-openclash-init.sh")
 
-        cfg = read_text(os.path.join(oc_pkg, "root/etc/config/openclash"))
-        defaults = config_option_values(cfg, "default_dashboard")
-        if len(defaults) != 1 or not defaults[0]:
+        dl_path = os.path.join(oc_pkg, "root/usr/share/openclash/openclash_download_dashboard.sh")
+        dl = read_text(dl_path)
+        if "baked dashboards: read-only /rom" not in dl:
+            err("OpenClash update script: read-only guard marker missing")
+        if "is baked read-only in this image; rebuild the firmware to update." not in dl:
+            err("OpenClash update script: read-only guard message missing (update button may write to the overlay)")
+        guard_pos = dl.find("baked dashboards: read-only /rom")
+        lock_call = dl.find("\n   set_lock\n")
+        download_path_pos = dl.find("\n   DASH_NAME=")
+        if guard_pos < 0 or lock_call < 0 or download_path_pos < 0:
+            err("OpenClash update script: guard/lock/download anchors not found (expected guard before set_lock and DASH_NAME)")
+        elif not (guard_pos < lock_call and guard_pos < download_path_pos):
+            err("OpenClash update script: read-only guard is not before set_lock/DASH_NAME (update could download)")
+        elif "exit 1" not in dl[guard_pos : guard_pos + 800]:
+            err("OpenClash update script: read-only guard does not exit 1")
+
+        unpacks = re.findall(r'UNPACK_FILE_DIR="([^"]+)"', dl)
+        if len(unpacks) != 4:
             err(
-                "OpenClash package config: expected exactly one default_dashboard option; "
-                "review upstream dashboard selection"
+                "OpenClash update script: expected exactly 4 UNPACK_FILE_DIR entries "
+                f"(dashboard/yacd/zashboard/metacubexd), found {len(unpacks)}; review dashboard option changes"
             )
-        else:
-            default_dashboard = defaults[0]
-            candidates = [
-                name
-                for name in sorted(os.listdir(ui_root))
-                if os.path.isfile(os.path.join(ui_root, name, "index.html"))
-            ]
-            idx = os.path.join(ui_root, default_dashboard, "index.html")
-            if default_dashboard not in candidates or not os.path.isfile(idx) or os.path.getsize(idx) < 100:
-                err(
-                    f"OpenClash default_dashboard={default_dashboard!r} has no bundled "
-                    f"ui/{default_dashboard}/index.html (bundled: {', '.join(candidates) or 'none'}); "
-                    "upstream switched default/bundle, review fallback dashboard behavior"
-                )
-            else:
-                print(
-                    f"verify-precompile: OpenClash default dashboard OK "
-                    f"(default={default_dashboard}; bundled: {', '.join(candidates)})"
-                )
+        for value in unpacks:
+            if not value.startswith(EXPECTED_OC_UI_PATH + "/"):
+                err(f"OpenClash update script: UNPACK_FILE_DIR is not read-only /rom: {value}")
+        for name in ("dashboard", "yacd", "zashboard", "metacubexd"):
+            if f'UNPACK_FILE_DIR="{EXPECTED_OC_UI_PATH}/{name}/"' not in dl:
+                err(f"OpenClash update script: no /rom UNPACK_FILE_DIR for {name}")
+        for _dir, _name, _type, url, prefix in OC_DOWNLOAD_OPTIONS:
+            if f'DOWNLOAD_PATH="{url}"' not in dl:
+                err(f"OpenClash update script: download URL changed/missing: {url}")
+            if f'FILE_PATH_INCLUDE="{prefix}"' not in dl:
+                err(f"OpenClash update script: zip root prefix changed/missing: {prefix}")
+        for name in ("Dashboard", "Yacd", "Zashboard"):
+            if f'DASH_NAME" == "{name}"' not in dl:
+                err(f"OpenClash update script: expected dashboard option branch for {name} is missing")
+        if 'metacubexd-gh-pages' not in dl:
+            err("OpenClash update script: implicit metacubexd branch missing; review dashboard option set")
 
-        yml = read_text(os.path.join(oc_pkg, "root/usr/share/openclash/yml_change.sh"))
-        for needle in (
-            "Value['external-ui-name'] = default_dashboard",
-            "Value['external-ui'] = '/usr/share/openclash/ui'",
+        if oc_ctrl:
+            ctrl = read_text(oc_ctrl)
+            if re.search(r"(?<!/rom)/usr/share/openclash/ui", ctrl):
+                err("OpenClash controller: bare /usr/share/openclash/ui path remains (needs /rom prefix)")
+            if "/rom/usr/share/openclash/ui" not in ctrl:
+                err("OpenClash controller: no /rom/usr/share/openclash/ui path found")
+            for fn in (
+                "action_dashboard_type",
+                "action_default_dashboard",
+                "action_switch_dashboard",
+                "action_delete_dashboard",
+            ):
+                if f"function {fn}(" not in ctrl:
+                    err(f"OpenClash controller: {fn} missing; review dashboard wiring")
+            if '"Metacubexd"' not in ctrl:
+                err("OpenClash controller: default_dashboard whitelist no longer includes Metacubexd")
+            if f'metacubexd = fs.isdirectory("{EXPECTED_OC_UI_PATH}/metacubexd")' not in ctrl:
+                err("OpenClash controller: metacubexd existence check is not on /rom")
+
+        uci_defaults_path = os.path.join(oc_pkg, "root/etc/uci-defaults/luci-openclash")
+        uci_defaults = read_text(uci_defaults_path)
+        if re.search(r"(?<!/rom)/usr/share/openclash/ui", uci_defaults):
+            err("OpenClash uci-defaults: bare /usr/share/openclash/ui path remains (restore/delete could copy up)")
+        if "/rom/usr/share/openclash/ui" not in uci_defaults:
+            err("OpenClash uci-defaults: no /rom/usr/share/openclash/ui path found")
+
+        # Package default must be exactly the baked MetaCubeXD; an upstream
+        # switch to another dashboard (even a still-baked one) must fail here.
+        cfg = read_text(os.path.join(oc_pkg, "root/etc/config/openclash"))
+        for opt, expected in (
+            ("default_dashboard", EXPECTED_OC_DEFAULT),
+            ("dashboard_type", "Official"),
+            ("yacd_type", "Meta"),
         ):
-            if needle not in yml:
+            vals = config_option_values(cfg, opt)
+            if len(vals) != 1:
+                err(f"OpenClash package config: expected exactly one `option {opt}`; found {len(vals)}")
+            elif vals[0] != expected:
                 err(
-                    f"OpenClash yml_change.sh: expected `{needle}` changed; "
-                    "review fallback dashboard wiring (it intentionally keeps the upstream writable UI)"
+                    f"OpenClash package config {opt}={vals[0]!r} (expected {expected!r}); "
+                    "upstream default changed, review dashboard/migration"
                 )
 
+        # Only the expected shell updater and external-ui setter may exist.
+        dash_sh = [
+            p
+            for p in walk_files(oc_pkg)
+            if p.endswith(".sh") and "dashboard" in os.path.basename(p).lower()
+        ]
+        if len(dash_sh) != 1 or os.path.basename(dash_sh[0]) != "openclash_download_dashboard.sh":
+            err(
+                "OpenClash: expected exactly one dashboard shell updater "
+                f"(openclash_download_dashboard.sh), found: "
+                + ", ".join(oc_rel(p) for p in sorted(dash_sh))
+            )
+        ext_ui_sh = [
+            p
+            for p in walk_files(oc_pkg)
+            if p.endswith(".sh") and "external-ui" in read_text(p)
+        ]
+        if [oc_rel(p) for p in ext_ui_sh] != ["root/usr/share/openclash/yml_change.sh"]:
+            err(
+                "OpenClash: unexpected shell files set external-ui: "
+                + ", ".join(oc_rel(p) for p in sorted(ext_ui_sh))
+            )
+
+        # Guard against a new dashboard/default writer outside the known files.
+        for path in walk_files(oc_pkg):
+            rel = oc_rel(path)
+            text = read_text(path)
+            if "default_dashboard" in text and rel not in OC_ALLOWED_DEFAULT_WRITERS:
+                err(
+                    f"OpenClash: unexpected file references default_dashboard: {rel}; "
+                    "review whether a new default/writer can override the baked dashboard"
+                )
+            if re.search(r"(?:uci:set|uci\s+set)[^\n]*default_dashboard", text) and rel not in (
+                "luasrc/controller/openclash.lua",
+                "root/usr/lib/lua/luci/controller/openclash.lua",
+            ):
+                err(f"OpenClash: unexpected default_dashboard UCI writer in {rel}")
+
+        # Guide/status/settings must no longer steer users to zashboard.
+        guide = read_text(os.path.join(oc_pkg, "root/www/luci-static/resources/openclash/js/guide.js"))
+        if "Zashboard is the recommended one" in guide:
+            err("OpenClash guide.js: still recommends zashboard; run patch-openclash-dashboard.sh")
+        if "MetaCubeXD is the recommended one" not in guide:
+            err("OpenClash guide.js: expected MetaCubeXD recommendation not found")
+
+        status = read_text(os.path.join(oc_pkg, "root/www/luci-static/resources/openclash/js/status.js"))
+        if "/ui/zashboard/" in status:
+            err("OpenClash status.js: /ui/zashboard/ fallback still present; run patch-openclash-dashboard.sh")
+        if status.count("/ui/metacubexd/#/") != 2:
+            err(
+                "OpenClash status.js: expected two /ui/metacubexd/#/ Copy Address fallbacks, "
+                f"found {status.count('/ui/metacubexd/#/')}"
+            )
+
+        if oc_settings:
+            settings = read_text(oc_settings)
+            if "Update Zashboard Version" in settings or 'DummyValue, "Zashboard"' in settings:
+                err("OpenClash settings.lua: Zashboard settings row still present; run patch-openclash-dashboard.sh")
+            if 'DummyValue, "Metacubexd"' not in settings:
+                err("OpenClash settings.lua: Metacubexd settings row missing")
+
+    # Strict bare-path scan: after patching, the only remaining bare
+    # /usr/share/openclash/ui references may be Makefile's preinst/prerm copies
+    # FROM the baked tree TO /tmp (they do not write the overlay). Any other
+    # occurrence is unpatched or new upstream logic that could copy up UI files.
+    bare = re.compile(r"(?<!/rom)/usr/share/openclash/ui")
+    allowed_mk = re.compile(
+        r'cp\s+-rf\s+"/usr/share/openclash/ui"\s+"/tmp/openclash_ui"'
+    )
+    allowed_count = 0
+    bare_hits = []
+    for path in walk_files(oc_pkg):
+        text = read_text(path)
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if not bare.search(line):
+                continue
+            if os.path.basename(path) == "Makefile" and allowed_mk.search(line):
+                allowed_count += 1
+                continue
+            bare_hits.append(f"{oc_rel(path)}:{lineno}: {line.strip()[:160]}")
+    for hit in bare_hits:
+        err("OpenClash unpatched / new bare /usr/share/openclash/ui reference: " + hit)
+
+    if not any(e.startswith("OpenClash") for e in errors):
+        print(
+            "verify-precompile: OpenClash OK "
+            f"({oc_rel(oc_pkg)}; version {EXPECTED_OC_VERSION}; default={EXPECTED_OC_DEFAULT}; "
+            f"baked MetaCubeXD from files/, no bundled feed UI; allowed Makefile preinst copies: {allowed_count})"
+        )
+
 # ---------------------------------------------------------------------------
+# Baked assets (files/) and repository overlay defaults
+# ---------------------------------------------------------------------------
+oc_ui_root = os.path.join(files, "usr/share/openclash/ui")
+if not os.path.isdir(oc_ui_root):
+    err(
+        "baked OpenClash dashboard missing: files/usr/share/openclash/ui/metacubexd "
+        "(run scripts/bake-openclash-dashboard.sh)"
+    )
+else:
+    entries = sorted(os.listdir(oc_ui_root))
+    if entries != [EXPECTED_OC_DEFAULT]:
+        err(
+            "baked OpenClash UI set is not exactly the expected MetaCubeXD slot "
+            f"(expected [{EXPECTED_OC_DEFAULT!r}], found {entries}); zashboard must not be baked"
+        )
+    mc_dir = os.path.join(oc_ui_root, EXPECTED_OC_DEFAULT)
+    mc_index = os.path.join(mc_dir, "index.html")
+    mc_config = os.path.join(mc_dir, "config.js")
+    mc_nuxt = os.path.join(mc_dir, "_nuxt")
+    if not os.path.isfile(mc_index) or os.path.getsize(mc_index) < 100:
+        err(f"baked OpenClash dashboard missing/empty: {os.path.relpath(mc_index, files)}")
+    elif not os.path.isdir(mc_nuxt):
+        err("baked OpenClash dashboard has no _nuxt/ assets (wrong UI/layout)")
+    else:
+        idx = read_text(mc_index)
+        if "<title>MetaCubeXD</title>" not in idx:
+            err("baked OpenClash dashboard index.html is not MetaCubeXD")
+        ver = re.search(r'appVersion:"([0-9]+(?:\.[0-9]+)+)"', idx)
+        if not ver:
+            err("baked OpenClash dashboard index.html has no appVersion marker")
+        mc_pin = read_pin(os.path.join(root, "metacubexd.pin"))
+        if not mc_pin:
+            err("baked OpenClash dashboard pin file missing: metacubexd.pin (run bake-openclash-dashboard.sh)")
+        else:
+            pin_ver = mc_pin.get("version", "")
+            pin_sha = mc_pin.get("sha256", "")
+            if not re.match(r"^v[0-9][0-9A-Za-z._-]*$", pin_ver):
+                err(f"metacubexd.pin: invalid version {pin_ver!r}")
+            if not re.match(r"^[0-9a-f]{64}$", pin_sha):
+                err(f"metacubexd.pin: invalid sha256 {pin_sha!r}")
+            if ver and pin_ver and ver.group(1) != pin_ver.lstrip("v"):
+                err(
+                    f"baked OpenClash dashboard appVersion {ver.group(1)} != metacubexd.pin version {pin_ver}"
+                )
+        if not os.path.isfile(mc_config):
+            err("baked OpenClash dashboard missing config.js")
+        if not re.search(r'(?:src|href)="\./_nuxt/', idx):
+            err("baked OpenClash dashboard index.html does not reference ./_nuxt/ assets")
+        check_ui_refs(mc_dir, idx, "baked OpenClash dashboard")
+        js_count = sum(1 for n in os.listdir(mc_nuxt) if n.endswith(".js") and os.path.isfile(os.path.join(mc_nuxt, n)))
+        css_count = sum(1 for n in os.listdir(mc_nuxt) if n.endswith(".css") and os.path.isfile(os.path.join(mc_nuxt, n)))
+        fonts = sum(1 for p in walk_files(mc_dir) if p.endswith((".woff", ".woff2", ".ttf")))
+        symlinks = [p for p in walk_files(mc_dir) if os.path.islink(p)]
+        if js_count < 1 or css_count < 1:
+            err(f"baked OpenClash dashboard assets incomplete (_nuxt: {js_count} JS, {css_count} CSS)")
+        elif fonts < 1:
+            err("baked OpenClash dashboard has no local fonts (expected self-contained UI)")
+        elif symlinks:
+            err("baked OpenClash dashboard contains symlinks")
+        else:
+            total = sum(1 for _ in walk_files(mc_dir))
+            print(
+                f"verify-precompile: baked OpenClash MetaCubeXD OK (index + {js_count} JS/{css_count} CSS, "
+                f"{fonts} font files, {total} files, {os.path.getsize(mc_index)}-byte index)"
+            )
+
 # Baked mihomo core (staged in files/ by the workflow before this check).
-# ---------------------------------------------------------------------------
 core_path = os.path.join(files, "etc/openclash/core/clash_meta")
 if not os.path.isfile(core_path):
     err("baked mihomo core missing: files/etc/openclash/core/clash_meta (run the Bake mihomo step)")
@@ -174,37 +538,61 @@ else:
     else:
         print(f"verify-precompile: baked mihomo core OK ({core_size} bytes, executable ELF)")
 
-# ---------------------------------------------------------------------------
-# Repository overlay guards (stronger than the upstream defaults).
-# ---------------------------------------------------------------------------
-router_defaults = os.path.join(files, "etc/uci-defaults/99-router-defaults")
-if not os.path.isfile(router_defaults):
+router_defaults_path = os.path.join(files, "etc/uci-defaults/99-router-defaults")
+if not os.path.isfile(router_defaults_path):
     err("repo overlay: files/etc/uci-defaults/99-router-defaults missing")
 else:
-    text = read_text(router_defaults)
-    if "openclash.config.small_flash_memory='0'" not in text:
-        err("repo overlay: 99-router-defaults missing openclash.config.small_flash_memory='0'")
+    rd = read_text(router_defaults_path)
+    for needle in ("openclash.config.small_flash_memory='0'",):
+        if needle not in rd:
+            err(f"repo overlay: 99-router-defaults missing `{needle}`")
+dashboard_defaults_path = os.path.join(files, "etc/uci-defaults/zzz-dashboard-defaults")
+if not os.path.isfile(dashboard_defaults_path):
+    err("repo overlay: files/etc/uci-defaults/zzz-dashboard-defaults missing")
+else:
+    dd = read_text(dashboard_defaults_path)
+    for needle in (
+        "uci -q get openclash.config >/dev/null 2>&1 || uci -q set openclash.config='openclash'",
+        "uci -q set openclash.config.default_dashboard='metacubexd'",
+        "/rom/usr/share/openclash/ui/metacubexd/index.html",
+        "uci -q commit openclash",
+    ):
+        if needle not in dd:
+            err(f"repo overlay: zzz-dashboard-defaults missing `{needle}`")
+    # Must run after package defaults (luci-openclash) so a keep-settings restore
+    # cannot overwrite the dashboard value.
+    for earlier in ("luci-openclash", "99-router-defaults"):
+        if not ("zzz-dashboard-defaults" > earlier):
+            err(f"repo overlay: zzz-dashboard-defaults does not sort after {earlier}")
 
-apk_defaults = os.path.join(files, "etc/uci-defaults/99-zz-immutable-apk")
-if not os.path.isfile(apk_defaults):
-    err("repo overlay: files/etc/uci-defaults/99-zz-immutable-apk missing")
-elif not re.search(r":\s*>\s*/etc/apk/repositories\.d/distfeeds\.list", read_text(apk_defaults)):
-    err("repo overlay: 99-zz-immutable-apk no longer truncates /etc/apk/repositories.d/distfeeds.list")
-
-keep_script = os.path.join(files, "etc/uci-defaults/zzz-openclash-keep")
-if not os.path.isfile(keep_script):
+keep_script_path = os.path.join(files, "etc/uci-defaults/zzz-openclash-keep")
+if not os.path.isfile(keep_script_path):
     err("repo overlay: files/etc/uci-defaults/zzz-openclash-keep missing")
 else:
-    text = read_text(keep_script)
+    ks = read_text(keep_script_path)
     for needle in (
         "/etc/openclash/config/",
         "/etc/openclash/custom/",
         "/etc/openclash/overwrite/",
     ):
-        if needle not in text:
-            err(f"repo overlay: zzz-openclash-keep missing `{needle}` (keep-settings would back up the 55 MiB core/geodata)")
-    if re.search(r'(?m)^/etc/openclash/\s*$', text):
+        if needle not in ks:
+            err(
+                f"repo overlay: zzz-openclash-keep missing `{needle}` "
+                "(keep-settings would back up the 55 MiB core/geodata)"
+            )
+    if re.search(r'(?m)^/etc/openclash/\s*$', ks):
         err("repo overlay: zzz-openclash-keep keeps all of /etc/openclash/ (includes the baked core/geodata)")
+
+apk_defaults_path = os.path.join(files, "etc/uci-defaults/99-zz-immutable-apk")
+if not os.path.isfile(apk_defaults_path):
+    err("repo overlay: files/etc/uci-defaults/99-zz-immutable-apk missing")
+else:
+    ad = read_text(apk_defaults_path)
+    if not re.search(r":\s*>\s*/etc/apk/repositories\.d/distfeeds\.list", ad):
+        err(
+            "repo overlay: 99-zz-immutable-apk no longer truncates "
+            "/etc/apk/repositories.d/distfeeds.list (remote feed policy changed)"
+        )
 
 # ---------------------------------------------------------------------------
 # Report

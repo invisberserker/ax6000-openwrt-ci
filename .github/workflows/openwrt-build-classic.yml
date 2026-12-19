@@ -1,6 +1,8 @@
 name: "Build lede for Redmi AX6000 (Classic: OpenClash + SSR-Plus)"
 
-# Classic flavor: OpenClash + SSR-Plus. This file is also kept on master so
+# Classic flavor: OpenClash + SSR-Plus, with the OpenClash dashboard
+# (MetaCubeXD) resolved at build time and baked read-only from /rom. This file
+# is also kept on master so
 # GitHub exposes the "Run workflow" button: Actions only offers manual dispatch
 # for workflows present on the default branch. Select classic-flavor under
 # "Use workflow from"; the guard in the build job refuses master and any other
@@ -49,6 +51,9 @@ jobs:
             exit 1
           fi
           test -f files/etc/uci-defaults/99-zz-immutable-apk
+          test -f files/etc/uci-defaults/zzz-dashboard-defaults
+          test -f scripts/patch-openclash-dashboard.sh
+          test -f scripts/bake-openclash-dashboard.sh
           test -f scripts/verify-precompile.sh
 
       - name: Free disk space
@@ -163,6 +168,12 @@ jobs:
           set -euo pipefail
           ../scripts/patch-openclash-init.sh
 
+      - name: Patch OpenClash dashboards (MetaCubeXD, read-only /rom)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/patch-openclash-dashboard.sh
+
       - name: Bake mihomo (clash_meta) core
         working-directory: openwrt
         run: |
@@ -180,7 +191,15 @@ jobs:
           ls -lh files/etc/openclash/core/clash_meta
           echo "- mihomo ${MIHOMO_VERSION} baked uncompressed at /etc/openclash/core/clash_meta" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify upstream contracts and baked core (pre-compile)
+      - name: Bake OpenClash dashboard (latest MetaCubeXD release)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          ../scripts/bake-openclash-dashboard.sh .
+          mc_ver="$(sed -n 's/^version=//p' metacubexd.pin)"
+          echo "- MetaCubeXD ${mc_ver} (latest at build time) baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify upstream contracts and baked dashboard/core (pre-compile)
         working-directory: openwrt
         run: |
           set -euo pipefail
@@ -214,6 +233,9 @@ jobs:
             done
             echo "mihomo_version=${MIHOMO_VERSION}"
             echo "mihomo_sha256=${MIHOMO_SHA256}"
+            echo "metacubexd_version=$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_sha256=$(sed -n 's/^sha256=//p' openwrt/metacubexd.pin)"
+            echo "metacubexd_url=$(sed -n 's/^url=//p' openwrt/metacubexd.pin)"
             echo "config_sha256=$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
             echo "resolved_config_sha256=$(sha256sum openwrt/.config | awk '{print $1}')"
           } | tee openwrt/sources.lock
@@ -287,11 +309,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mc_ver="$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
           tag="classic-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
             --title "AX6000 Classic firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
-            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; kernel follows lede master." \
+            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; MetaCubeXD ${mc_ver}; kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
             openwrt/bin/targets/mediatek/filogic/SHA256SUMS \

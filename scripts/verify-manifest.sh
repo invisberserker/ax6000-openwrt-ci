@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the built image, manifest, size, UBI headroom, baked mihomo core,
-# OpenClash contracts and sysupgrade metadata.
+# OpenClash dashboard/contracts and sysupgrade metadata.
 # Usage: scripts/verify-manifest.sh [target-dir]
 set -euo pipefail
 
@@ -149,7 +149,11 @@ do
 	no_pkg "$p"
 done
 
-# English-only LuCI: no translation packages in the image either.
+# Post-build backstop for the English-only check in verify-config.sh:
+# verify-config.sh is the primary pre-compile gate (a selected LUCI_LANG_* /
+# luci-i18n-* fails before compile); this confirms the actual built package
+# manifest agrees. If it fires here, the compile step may have succeeded but
+# the workflow run fails and no artifact/release is published.
 if awk '$1 ~ /^luci-i18n-/' "$MANIFEST" | grep -q .; then
 	echo "verify-manifest: forbidden LuCI translation package present" >&2
 	fail=1
@@ -167,8 +171,7 @@ if [ "$SIZE" -gt "$MAX_IMAGE_BYTES" ]; then
 	fail=1
 fi
 
-# sysupgrade-tar layout: a CONTROL file and root/kernel entries, plus byte sums
-# for the UBI headroom calculation.
+# sysupgrade-tar layout: a CONTROL file and root/kernel entries.
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 TAR_VERBOSE="$TMP_DIR/tar.list"
@@ -221,7 +224,7 @@ if [ "$KERNEL_BYTES" -gt 0 ] && [ "$ROOT_BYTES" -gt 0 ]; then
 		"$(awk -v b="$USABLE_UBIFS_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')"
 fi
 
-# Verify the baked mihomo core and the OpenClash contracts in the squashfs.
+# Verify both baked proxy cores exist inside the squashfs rootfs with 0755 root/root.
 if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 	ROOT_IMG="$TMP_DIR/root.squashfs"
 	SQFS_LIST="$TMP_DIR/squashfs.list"
@@ -245,30 +248,6 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fi
 	fi
 
-	# OpenClash's init must carry the no-op chown patch; otherwise the first
-	# proxy start copies the 54.7 MiB core into the overlay.
-	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'core is root-owned in squashfs' >/dev/null; then
-		echo "verify-manifest: OpenClash init is not patched (core chown no-op missing)" >&2
-		fail=1
-	fi
-	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -Fx "   chown root:root \"\$CLASH\"" >/dev/null; then
-		echo "verify-manifest: OpenClash init still has the unconditional core chown" >&2
-		fail=1
-	fi
-
-	# The fallback keeps OpenClash's upstream-bundled dashboard; its configured
-	# default must exist in the squashfs (guards an upstream default/bundle drift).
-	dash_name="$(unsquashfs -cat "$ROOT_IMG" etc/config/openclash 2>/dev/null | sed -n "s/^[[:space:]]*option[[:space:]]*default_dashboard[[:space:]]*'\([^']*\)'.*/\1/p" | head -n 1)"
-	if [ -z "$dash_name" ]; then
-		echo "verify-manifest: OpenClash default_dashboard missing from /etc/config/openclash" >&2
-		fail=1
-	elif ! awk -v p="squashfs-root/usr/share/openclash/ui/${dash_name}/index.html" '$NF == p { found = 1 } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
-		echo "verify-manifest: OpenClash default dashboard /usr/share/openclash/ui/${dash_name}/index.html is not baked" >&2
-		fail=1
-	else
-		echo "verify-manifest: OpenClash default dashboard = ${dash_name}"
-	fi
-
 	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F "openclash.config.small_flash_memory='0'" >/dev/null; then
 		echo "verify-manifest: 99-router-defaults lost the OpenClash small_flash_memory=0 guard" >&2
 		fail=1
@@ -281,6 +260,98 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: zzz-openclash-keep data keep-list missing from squashfs" >&2
 		fail=1
 	fi
+
+	# OpenClash serves the baked MetaCubeXD from /rom; zashboard is not baked and
+	# runtime updates are read-only (patch-openclash-dashboard.sh).
+	oc_index="$(awk '$NF == "squashfs-root/usr/share/openclash/ui/metacubexd/index.html" { print; exit }' "$SQFS_LIST")"
+	if [ -z "$oc_index" ]; then
+		echo "verify-manifest: missing baked /usr/share/openclash/ui/metacubexd/index.html in squashfs" >&2
+		fail=1
+	else
+		oc_owner="$(echo "$oc_index" | awk '{ print $2 }')"
+		oc_bytes="$(echo "$oc_index" | awk '{ print $3 }')"
+		if [ "$oc_owner" != "root/root" ] || [ "$oc_bytes" -lt 100 ]; then
+			echo "verify-manifest: bad baked OpenClash dashboard index: $oc_index" >&2
+			fail=1
+		else
+			printf 'verify-manifest: baked /usr/share/openclash/ui/metacubexd/index.html = %s bytes, %s\n' "$oc_bytes" "$oc_owner"
+		fi
+	fi
+	oc_js="$(awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/metacubexd\/_nuxt\/.*\.js$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$oc_js" -lt 1 ]; then
+		echo "verify-manifest: missing baked /usr/share/openclash/ui/metacubexd/_nuxt/*.js in squashfs" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked OpenClash MetaCubeXD JS assets = $oc_js"
+	fi
+	oc_fonts="$(awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/metacubexd\/.*\.(woff2?|ttf)$/ { n++ } END { print n + 0 }' "$SQFS_LIST")"
+	if [ "$oc_fonts" -lt 1 ]; then
+		echo "verify-manifest: baked OpenClash MetaCubeXD dashboard has no local fonts" >&2
+		fail=1
+	else
+		echo "verify-manifest: baked OpenClash MetaCubeXD local font files = $oc_fonts"
+	fi
+	if awk '$NF ~ /^squashfs-root\/usr\/share\/openclash\/ui\/zashboard(\/|$)/ { found = 1 } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
+		echo "verify-manifest: zashboard files still present under /usr/share/openclash/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/ui/metacubexd/index.html 2>/dev/null | grep -F '<title>MetaCubeXD</title>' >/dev/null; then
+		echo "verify-manifest: baked OpenClash UI is not MetaCubeXD (index title changed)" >&2
+		fail=1
+	fi
+	if awk '{ p = $NF; sub(/\/$/, "", p); if (p ~ /^squashfs-root\/usr\/share\/openclash\/ui\/[^/]+$/ && p !~ /\/ui\/metacubexd$/) { found = 1 } } END { exit found ? 0 : 1 }' "$SQFS_LIST"; then
+		echo "verify-manifest: unexpected dashboard directory under /usr/share/openclash/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/yml_change.sh 2>/dev/null | grep -F "Value['external-ui'] = '/rom/usr/share/openclash/ui'" >/dev/null; then
+		echo "verify-manifest: OpenClash yml_change.sh does not serve external-ui from /rom" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl' >/dev/null; then
+		echo "verify-manifest: OpenClash init lacks /rom/usr/share/openclash in SAFE_PATHS" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'core is root-owned in squashfs' >/dev/null; then
+		echo "verify-manifest: OpenClash init is not patched (core chown no-op missing)" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -Fx "   chown root:root \"\$CLASH\"" >/dev/null; then
+		echo "verify-manifest: OpenClash init still has the unconditional core chown" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/openclash_download_dashboard.sh 2>/dev/null | grep -F 'baked dashboards: read-only /rom' >/dev/null; then
+		echo "verify-manifest: OpenClash download_dashboard.sh is not the read-only /rom variant" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" usr/lib/lua/luci/controller/openclash.lua 2>/dev/null | grep -F '/rom/usr/share/openclash/ui' >/dev/null; then
+		echo "verify-manifest: OpenClash LuCI controller still references /usr/share/openclash/ui" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/guide.js 2>/dev/null | grep -F 'MetaCubeXD is the recommended one' >/dev/null; then
+		echo "verify-manifest: OpenClash guide.js does not recommend MetaCubeXD" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/guide.js 2>/dev/null | grep -F 'Zashboard is the recommended one' >/dev/null; then
+		echo "verify-manifest: OpenClash guide.js still recommends zashboard" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" www/luci-static/resources/openclash/js/status.js 2>/dev/null | grep -F '/ui/zashboard/' >/dev/null; then
+		echo "verify-manifest: OpenClash status.js still has a zashboard Copy Address fallback" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" usr/lib/lua/luci/model/cbi/openclash/settings.lua 2>/dev/null | grep -F 'Update Zashboard Version' >/dev/null; then
+		echo "verify-manifest: OpenClash settings.lua still offers the Zashboard update row" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/config/openclash 2>/dev/null | grep -F "option default_dashboard 'metacubexd'" >/dev/null; then
+		echo "verify-manifest: /etc/config/openclash default_dashboard is not metacubexd" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/zzz-dashboard-defaults 2>/dev/null | grep -F "openclash.config.default_dashboard='metacubexd'" >/dev/null; then
+		echo "verify-manifest: zzz-dashboard-defaults does not migrate OpenClash to metacubexd" >&2
+		fail=1
+	fi
+
 fi
 
 # Convenience checksum file for the artifact/release.
