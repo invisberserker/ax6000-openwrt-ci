@@ -109,8 +109,9 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
 2. `verify-precompile.sh` runs after feeds, patches and baking: OpenClash package
    version, rootfs copy recipe, exact `default_dashboard`/type values and fallback,
    feed UI tree absent, baked MetaCubeXD identity/`_nuxt` layout and `metacubexd.pin`,
-   `SAFE_PATHS`, exact download-option set/URLs/prefixes, read-only guard placement,
-   controller/guide/status/settings patches and `default_dashboard` writer allowlist;
+   `SAFE_PATHS`, init core-chown no-op patch, exact download-option set/URLs/prefixes,
+   read-only guard placement, controller/guide/status/settings patches and
+   `default_dashboard` writer allowlist; `zzz-openclash-keep` data keep-list;
    momo Makefile/Makefile install recipes, `mixin.uc` mappings (path, download URL,
    controller, secret), `core_only`/`-D $RUN_DIR`, patched `momo.conf`/`migrate.sh`,
    LuCI preset list and Update/Open Dashboard rpcd contract, `external_control_ui_*`
@@ -119,7 +120,8 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
 3. `make defconfig` + `verify-config.sh` enforce target/package invariants (APK-only,
    required/forbidden packages, no `LUCI_LANG_*`/`luci-i18n-*`); primary English-only gate.
 4. `verify-manifest.sh` checks the built squashfs (cores; dashboard assets; no
-   zashboard directories; patched scripts/guide/status/settings; `zzz-dashboard-defaults`;
+   zashboard directories; patched scripts/guide/status/settings; OpenClash init chown
+   patch; `zzz-openclash-keep`; `zzz-dashboard-defaults`;
    config defaults), UBI size/headroom, sysupgrade `BOARD` and the package manifest
    (including a backstop `luci-i18n-*` check). On failure no artifact/release is published.
 

@@ -320,6 +320,10 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: 99-zz-immutable-apk feed-clear script missing from squashfs" >&2
 		fail=1
 	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/zzz-openclash-keep 2>/dev/null | grep -F '/etc/openclash/config/' >/dev/null; then
+		echo "verify-manifest: zzz-openclash-keep data keep-list missing from squashfs" >&2
+		fail=1
+	fi
 
 	# OpenClash serves the baked MetaCubeXD from /rom; zashboard is not baked and
 	# runtime updates are read-only (patch-openclash-dashboard.sh).
@@ -369,6 +373,14 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl' >/dev/null; then
 		echo "verify-manifest: OpenClash init lacks /rom/usr/share/openclash in SAFE_PATHS" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'core is root-owned in squashfs' >/dev/null; then
+		echo "verify-manifest: OpenClash init is not patched (core chown no-op missing)" >&2
+		fail=1
+	fi
+	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -Fx "   chown root:root \"\$CLASH\"" >/dev/null; then
+		echo "verify-manifest: OpenClash init still has the unconditional core chown" >&2
 		fail=1
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/openclash_download_dashboard.sh 2>/dev/null | grep -F 'baked dashboards: read-only /rom' >/dev/null; then

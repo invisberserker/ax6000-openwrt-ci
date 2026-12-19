@@ -288,6 +288,13 @@ else:
             err("OpenClash init: SAFE_PATHS does not include /rom/usr/share/openclash (mihomo will reject the /rom external-ui path)")
         if "SAFE_PATHS=/usr/share/openclash:/etc/ssl" in init:
             err("OpenClash init: unpatched SAFE_PATHS still present")
+        if "core is root-owned in squashfs" not in init:
+            err(
+                "OpenClash init: missing `core is root-owned in squashfs` "
+                "(run patch-openclash-init.sh; without the no-op chown the baked core copies into the overlay)"
+            )
+        if re.search(r'(?m)^ {3}chown root:root "\$CLASH"\s*$', init):
+            err("OpenClash init: unconditional `chown root:root \"$CLASH\"` still present; run patch-openclash-init.sh")
 
         dl_path = os.path.join(oc_pkg, "root/usr/share/openclash/openclash_download_dashboard.sh")
         dl = read_text(dl_path)
@@ -900,6 +907,24 @@ else:
     for earlier in ("99_migrate_momo", "luci-openclash", "99-router-defaults"):
         if not ("zzz-dashboard-defaults" > earlier):
             err(f"repo overlay: zzz-dashboard-defaults does not sort after {earlier}")
+
+keep_script_path = os.path.join(files, "etc/uci-defaults/zzz-openclash-keep")
+if not os.path.isfile(keep_script_path):
+    err("repo overlay: files/etc/uci-defaults/zzz-openclash-keep missing")
+else:
+    ks = read_text(keep_script_path)
+    for needle in (
+        "/etc/openclash/config/",
+        "/etc/openclash/custom/",
+        "/etc/openclash/overwrite/",
+    ):
+        if needle not in ks:
+            err(
+                f"repo overlay: zzz-openclash-keep missing `{needle}` "
+                "(keep-settings would back up the 55 MiB core/geodata)"
+            )
+    if re.search(r'(?m)^/etc/openclash/\s*$', ks):
+        err("repo overlay: zzz-openclash-keep keeps all of /etc/openclash/ (includes the baked core/geodata)")
 
 apk_defaults_path = os.path.join(files, "etc/uci-defaults/99-zz-immutable-apk")
 if not os.path.isfile(apk_defaults_path):
