@@ -315,8 +315,8 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: OpenClash init is not patched (core chown no-op missing)" >&2
 		fail=1
 	fi
-	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -Fx "   chown root:root \"\$CLASH\"" >/dev/null; then
-		echo "verify-manifest: OpenClash init still has the unconditional core chown" >&2
+	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -E '^   (chown|[^ ].* )?chown root:root "\$(CLASH|meta_core_path)"[[:space:]]*$' >/dev/null; then
+		echo "verify-manifest: OpenClash init still has an unguarded core chown" >&2
 		fail=1
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/openclash_download_dashboard.sh 2>/dev/null | grep -F 'baked dashboards: read-only /rom' >/dev/null; then

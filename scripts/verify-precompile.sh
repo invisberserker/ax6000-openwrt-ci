@@ -277,8 +277,14 @@ else:
                 "OpenClash init: missing `core is root-owned in squashfs` "
                 "(run patch-openclash-init.sh; without the no-op chown the baked core copies into the overlay)"
             )
-        if re.search(r'(?m)^ {3}chown root:root "\$CLASH"\s*$', init):
-            err("OpenClash init: unconditional `chown root:root \"$CLASH\"` still present; run patch-openclash-init.sh")
+        if re.search(
+            r'(?m)^   (?:chown|[^ \n].* )?chown root:root "\$(?:CLASH|meta_core_path)"[ \t]*$',
+            init,
+        ):
+            err(
+                "OpenClash init: unguarded `chown root:root` on the core is still present; "
+                "run patch-openclash-init.sh"
+            )
 
         dl_path = os.path.join(oc_pkg, "root/usr/share/openclash/openclash_download_dashboard.sh")
         dl = read_text(dl_path)

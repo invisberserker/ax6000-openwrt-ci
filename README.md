@@ -84,6 +84,11 @@ workflow**.
   English-only regression, or mismatched sysupgrade `BOARD`.
 - A successful run creates a GitHub Release with the sysupgrade image,
   manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt` and the build log.
+- On failure, the `ax6000-classic-build-logs-<run>-<attempt>` artifact carries
+  available logs; early failures before `build.log` exists still upload
+  `logs/diagnostics.txt` with repo/lede/feed revisions, copies of the upstream
+  OpenClash init/Makefile/scripts, and any patch-step logs captured before the
+  failure.
 - Release tags and titles use the build date:
   `classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>`;
   the sysupgrade image is stamped the same way,
@@ -363,7 +368,8 @@ Overlay notes:
 - The MetaCubeXD dashboard (7.9 MiB uncompressed) is baked in the squashfs and
   served read-only from `/rom`; Update Dashboard fails read-only and adds
   nothing to the overlay.
-- OpenClash's init unconditionally `chown`s the baked core. On squashfs that
+- OpenClash's init runs an unguarded `chown root:root` on the managed core path
+  (`$meta_core_path`; older feeds used the `$CLASH` symlink). On squashfs that
   makes overlayfs copy the whole 60.2 MiB core into the overlay on the first
   start (UBIFS compresses it to ~22-31 MiB, most of the volume).
   `scripts/patch-openclash-init.sh` replaces the chown with a no-op at build
