@@ -13,8 +13,9 @@ Two proxy stacks are baked in, but neither starts until you pick one via
 - **OpenWrt-momo + sing-box** — latest stable static musl core and latest-release Yacd-meta dashboard (both resolved/built at build time).
 
 Also baked: `dnsmasq-full` (nftset/ipset), `wpad-basic-mbedtls`, PPPoE, htpdate, zram-swap,
-upstream LuCI default themes (Design + Bootstrap), an English-only LuCI UI, and the
-Proxy Switch page/helper in `files/`.
+`bash` (kept explicitly for SSH/agent debugging even though OpenClash no longer
+depends on it), upstream LuCI default themes (Design + Bootstrap), an English-only LuCI
+UI, and the Proxy Switch page/helper in `files/`.
 
 ## Design decisions
 
@@ -29,7 +30,8 @@ Proxy Switch page/helper in `files/`.
 | **Remote APK feeds cleared; local `.apk` still allowed** | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk upgrade` cannot pull packages for another snapshot/kernel ABI. Local `apk add --no-network /tmp/pkg.apk` still works (policy, not a lock). |
 | **Cores, geodata and dashboards baked read-only** | The multi-ten-MiB `clash_meta` and `sing-box` cores, bundled geodata and baked dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; core/dashboard updates and Update Dashboard cannot write there. |
 | **Cores and dashboards resolved at build time, not pinned by hand** | Each build resolves the latest stable mihomo/sing-box releases and the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions and hashes are recorded in `mihomo.pin`, `sing-box.pin`, `metacubexd.pin`, `yacd-meta.pin` and `sources.lock`; zashboard is archived and dropped sing-box support. |
-| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard, dashboard and version contracts. |
+| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard and dashboard/contracts wiring. |
+| **`bash` explicitly baked** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps a familiar shell for SSH/agent debugging and bash-specific commands; `verify-config.sh`/`verify-manifest.sh` enforce its presence. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh`/`patch-*` scripts fail on missing anchors or changed defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` asserts the expected contracts and core pins before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
 | **LuCI theme follows upstream defaults** (Design, with Bootstrap) | Actively maintained; opting out kept breaking when new Design defaults were added. Size is not a functional requirement. |
 | **LuCI English-only** (no translation packages) | No translation requirement; `default-settings` would pull `LUCI_LANG_zh_Hans`. First boot pins `lang=en`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. The static dashboards keep their own upstream JS locale strings; no LuCI translation packages are added for them. |
@@ -136,7 +138,7 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
    its size/digest does not match, an archive is unsafe, or the ELF/static/UI assertions
    fail. They write the pin files used by `sources.lock`.
 3. `verify-precompile.sh` runs after feeds, patches and baking: explicit OpenClash feed
-   layout and package version, rootfs copy recipe, exact `default_dashboard`/type values
+   layout, rootfs copy recipe, exact `default_dashboard`/type values
    and fallback, feed UI tree absent, baked MetaCubeXD identity/`_nuxt` layout and
    `metacubexd.pin`, `SAFE_PATHS`, the OpenClash init/core guard allowlist and
    `china_ip_route '1'` default, exact download-option set/URLs/prefixes, read-only guard
@@ -166,13 +168,14 @@ and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`. Classic run
 `classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>` and
 artifacts `ax6000-classic-firmware-<run>-<attempt>`.
 
-`EXPECTED_OC_VERSION` in `verify-precompile.sh` is a deliberate tripwire: OpenClash comes
-from the explicit upstream `openclash` feed (`vernesong/OpenClash` `master`), so when
-upstream promotes a new package version the run fails and asks for a review of the
-dashboard/init/China-route wiring; update the constant after reviewing. The init guard
-allowlist also fails closed if upstream changes the guarded chown/chmod shape or core
-paths. If a guard fires because upstream changed its default dashboard/update URL/presets,
-review the change and update the patch/verifier instead of bypassing it.
+OpenClash comes from the explicit upstream `openclash` feed (`vernesong/OpenClash`
+`master`), so its package version is resolved at build time and reported by
+`verify-precompile.sh`/recorded in `sources.lock` rather than pinned by hand. There is no
+version-equality gate: fail-fast comes from the structural checks — the patch scripts'
+anchors, the init guard allowlist, and `verify-precompile.sh`'s dashboard/init/China-route
+contracts. If upstream changes the guarded chown/chmod shape, core paths,
+`default_dashboard`/update wiring or `china_ip_route` default, a patch or verifier fails
+before compile; review the change and update the patch/verifier instead of bypassing it.
 
 ## Flash and recovery
 
