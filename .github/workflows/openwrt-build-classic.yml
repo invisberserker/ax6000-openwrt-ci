@@ -1,12 +1,12 @@
 name: "Build lede for Redmi AX6000 (Classic: OpenClash + SSR-Plus)"
 
-# Classic flavor: OpenClash + SSR-Plus, with the OpenClash dashboard
-# (MetaCubeXD) resolved at build time and baked read-only from /rom. This file
-# is also kept on master so
-# GitHub exposes the "Run workflow" button: Actions only offers manual dispatch
-# for workflows present on the default branch. Select classic-flavor under
-# "Use workflow from"; the guard in the build job refuses master and any other
-# tree.
+# Classic flavor: OpenClash + SSR-Plus, with OpenClash from the explicit upstream
+# feed, the latest stable mihomo core and the latest MetaCubeXD dashboard
+# resolved at build time and baked read-only from /rom. This file is also kept on
+# master so GitHub exposes the "Run workflow" button: Actions only offers manual
+# dispatch for workflows present on the default branch. Select classic-flavor
+# under "Use workflow from"; the guard in the build job refuses master and any
+# other tree.
 on:
   workflow_dispatch:
     inputs:
@@ -22,8 +22,6 @@ env:
   CONFIG_FILE: configs/ax6000.seed
   PACKAGE_MANAGER: apk-openssl
   TZ: Asia/Tokyo
-  MIHOMO_VERSION: v1.19.36
-  MIHOMO_SHA256: 8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925
 
 permissions:
   contents: write
@@ -160,6 +158,10 @@ jobs:
             sleep 15
           done
           [ "$ok" -eq 1 ] || { echo "feeds update failed" >&2; exit 1; }
+          mkdir -p logs
+          chmod +x ../scripts/prepare-feeds.sh
+          ../scripts/prepare-feeds.sh . 2>&1 | tee logs/prepare-feeds.log
+          ./scripts/feeds update -i
           ./scripts/feeds install -a
 
       - name: Patch OpenClash core chown
@@ -169,6 +171,13 @@ jobs:
           mkdir -p logs
           ../scripts/patch-openclash-init.sh 2>&1 | tee logs/patch-openclash-init.log
 
+      - name: Patch OpenClash defaults (china_ip_route)
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          ../scripts/patch-openclash-defaults.sh 2>&1 | tee logs/patch-openclash-defaults.log
+
       - name: Patch OpenClash dashboards (MetaCubeXD, read-only /rom)
         working-directory: openwrt
         run: |
@@ -176,32 +185,27 @@ jobs:
           mkdir -p logs
           ../scripts/patch-openclash-dashboard.sh 2>&1 | tee logs/patch-openclash-dashboard.log
 
-      - name: Bake mihomo (clash_meta) core
+      - name: Bake mihomo (clash_meta) core (latest stable release)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         working-directory: openwrt
         run: |
           set -euo pipefail
-          mkdir -p files/etc/openclash/core
-          curl --retry 5 --retry-delay 5 -fsSL \
-            -o /tmp/mihomo.gz \
-            "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-arm64-${MIHOMO_VERSION}.gz"
-          echo "${MIHOMO_SHA256}  /tmp/mihomo.gz" | sha256sum -c -
-          gzip -t /tmp/mihomo.gz
-          gunzip -c /tmp/mihomo.gz > files/etc/openclash/core/clash_meta
-          chmod 755 files/etc/openclash/core/clash_meta
-          file files/etc/openclash/core/clash_meta | tee /tmp/mihomo.file
-          grep -q 'ELF 64-bit LSB executable, ARM aarch64' /tmp/mihomo.file
-          ls -lh files/etc/openclash/core/clash_meta
-          echo "- mihomo ${MIHOMO_VERSION} baked uncompressed at /etc/openclash/core/clash_meta" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p logs
+          ../scripts/bake-mihomo-core.sh . 2>&1 | tee logs/bake-mihomo-core.log
+          mihomo_ver="$(sed -n 's/^version=//p' mihomo.pin)"
+          echo "- mihomo ${mihomo_ver} (latest stable at build time) baked uncompressed at /etc/openclash/core/clash_meta" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Bake OpenClash dashboard (latest MetaCubeXD release)
         working-directory: openwrt
         run: |
           set -euo pipefail
-          ../scripts/bake-openclash-dashboard.sh .
+          mkdir -p logs
+          ../scripts/bake-openclash-dashboard.sh . 2>&1 | tee logs/bake-openclash-dashboard.log
           mc_ver="$(sed -n 's/^version=//p' metacubexd.pin)"
           echo "- MetaCubeXD ${mc_ver} (latest at build time) baked read-only at /usr/share/openclash/ui/metacubexd" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify upstream contracts and baked dashboard/core (pre-compile)
+      - name: Verify upstream contracts and baked core/dashboard (pre-compile)
         working-directory: openwrt
         run: |
           set -euo pipefail
@@ -233,8 +237,11 @@ jobs:
                 echo "feed.$(basename "$d")=$(git -C "$d" rev-parse HEAD)"
               fi
             done
-            echo "mihomo_version=${MIHOMO_VERSION}"
-            echo "mihomo_sha256=${MIHOMO_SHA256}"
+            echo "openclash_version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/feeds/openclash/luci-app-openclash/Makefile)"
+            echo "mihomo_version=$(sed -n 's/^version=//p' openwrt/mihomo.pin)"
+            echo "mihomo_sha256=$(sed -n 's/^sha256=//p' openwrt/mihomo.pin)"
+            echo "mihomo_binary_sha256=$(sed -n 's/^binary_sha256=//p' openwrt/mihomo.pin)"
+            echo "mihomo_url=$(sed -n 's/^url=//p' openwrt/mihomo.pin)"
             echo "metacubexd_version=$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
             echo "metacubexd_sha256=$(sed -n 's/^sha256=//p' openwrt/metacubexd.pin)"
             echo "metacubexd_url=$(sed -n 's/^url=//p' openwrt/metacubexd.pin)"
@@ -311,12 +318,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mihomo_ver="$(sed -n 's/^version=//p' openwrt/mihomo.pin)"
           mc_ver="$(sed -n 's/^version=//p' openwrt/metacubexd.pin)"
           tag="classic-build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
             --title "AX6000 Classic firmware ${BUILD_DATE} ${GITHUB_RUN_NUMBER}" \
-            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${MIHOMO_VERSION}; MetaCubeXD ${mc_ver}; kernel follows lede master." \
+            --notes "lede $(git -C openwrt rev-parse --short HEAD); package manager ${PACKAGE_MANAGER}; mihomo ${mihomo_ver}; MetaCubeXD ${mc_ver}; kernel follows lede master." \
             openwrt/bin/targets/mediatek/filogic/*sysupgrade*.bin \
             openwrt/bin/targets/mediatek/filogic/*.manifest \
             openwrt/bin/targets/mediatek/filogic/SHA256SUMS \
@@ -359,7 +367,13 @@ jobs:
           if [ -f openwrt/feeds.conf ]; then
             cp openwrt/feeds.conf openwrt/logs/feeds.conf 2>/dev/null
           fi
-          for oc in openwrt/feeds/*/applications/luci-app-openclash; do
+          for pin in openwrt/*.pin; do
+            [ -f "$pin" ] || continue
+            cp "$pin" openwrt/logs/ 2>/dev/null
+          done
+          for oc in openwrt/feeds/openclash/luci-app-openclash \
+                    openwrt/feeds/*/applications/luci-app-openclash \
+                    openwrt/feeds/*/luci-app-openclash; do
             [ -d "$oc" ] || continue
             mkdir -p openwrt/logs/openclash
             cp "$oc/Makefile" openwrt/logs/openclash/Makefile 2>/dev/null
@@ -373,6 +387,7 @@ jobs:
               echo "openclash_init_sha256=$(sha256sum "$oc/root/etc/init.d/openclash" 2>/dev/null | awk '{print $1}')"
               echo "openclash_makefile_sha256=$(sha256sum "$oc/Makefile" 2>/dev/null | awk '{print $1}')"
             } >> "$diag" 2>&1
+            break
           done
           exit 0
 

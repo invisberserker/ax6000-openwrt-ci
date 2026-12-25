@@ -9,8 +9,8 @@ for permanent changes edit `configs/ax6000.seed` and rebuild.
 Two proxy stacks are baked in, but neither starts until you pick one via
 **Services → Proxy Switch**:
 
-- **OpenClash + mihomo** — pinned core and latest-release MetaCubeXD dashboard (resolved at build time).
-- **OpenWrt-momo + sing-box** — pinned static musl core and latest-release Yacd-meta dashboard (built from source at build time).
+- **OpenClash + mihomo** — latest stable mihomo core and latest-release MetaCubeXD dashboard (both resolved at build time; explicit upstream OpenClash feed).
+- **OpenWrt-momo + sing-box** — latest stable static musl core and latest-release Yacd-meta dashboard (both resolved/built at build time).
 
 Also baked: `dnsmasq-full` (nftset/ipset), `wpad-basic-mbedtls`, PPPoE, htpdate, zram-swap,
 upstream LuCI default themes (Design + Bootstrap), an English-only LuCI UI, and the
@@ -27,9 +27,10 @@ Proxy Switch page/helper in `files/`.
 | **BBR + fq**, and firewall `tcpcca='bbr'` | Speeds up TCP the router terminates (proxy upstream legs, downloads, DNS/TCP); forwarded NAT and Wi-Fi airtime are unaffected. lede's firewall4 patch otherwise resets `tcpcca` to cubic on every start. |
 | **APK pinned explicitly** (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out if upstream flips again. |
 | **Remote APK feeds cleared; local `.apk` still allowed** | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk upgrade` cannot pull packages for another snapshot/kernel ABI. Local `apk add --no-network /tmp/pkg.apk` still works (policy, not a lock). |
-| **Cores, geodata and dashboards baked read-only** | 60.2 MiB `clash_meta`, 75.4 MiB `sing-box`, 10 MiB geodata and ~10.6 MiB of dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; Update Dashboard cannot write there. |
-| **Dashboards resolved at build time, not feed bundles** | OpenClash's feed source tree ships year-old UI snapshots. Each build resolves the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions, commits and hashes are recorded in `sources.lock`; zashboard is archived and dropped sing-box support. |
-| **Upstream drift fails CI before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors or changed dashboard defaults; `verify-precompile.sh` asserts the expected contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
+| **Cores, geodata and dashboards baked read-only** | The multi-ten-MiB `clash_meta` and `sing-box` cores, bundled geodata and baked dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; core/dashboard updates and Update Dashboard cannot write there. |
+| **Cores and dashboards resolved at build time, not pinned by hand** | Each build resolves the latest stable mihomo/sing-box releases and the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions and hashes are recorded in `mihomo.pin`, `sing-box.pin`, `metacubexd.pin`, `yacd-meta.pin` and `sources.lock`; zashboard is archived and dropped sing-box support. |
+| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard, dashboard and version contracts. |
+| **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh`/`patch-*` scripts fail on missing anchors or changed defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` asserts the expected contracts and core pins before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
 | **LuCI theme follows upstream defaults** (Design, with Bootstrap) | Actively maintained; opting out kept breaking when new Design defaults were added. Size is not a functional requirement. |
 | **LuCI English-only** (no translation packages) | No translation requirement; `default-settings` would pull `LUCI_LANG_zh_Hans`. First boot pins `lang=en`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. The static dashboards keep their own upstream JS locale strings; no LuCI translation packages are added for them. |
 | **Proxy mode resets to Off on every new rootfs** | Prevents a stale proxy from starting behind firewall/DNS state that no longer matches. Re-select after an upgrade. |
@@ -68,11 +69,32 @@ Run either from Actions → the workflow → **Run workflow**. The only input is
 current heads.
 
 The default workflow verifies the host toolchain, applies the patches in
-`scripts/`, resolves and bakes the latest dashboards (downloading the matching Bun for Yacd-meta when
-needed), builds the pinned cores, runs `scripts/verify-precompile.sh` before
-`make download`, records lede/feed/core and resolved dashboard versions, commits and
-hashes in `sources.lock`, and fails on a missing/forbidden package, over-size image,
-missing/wrong core or dashboard, or mismatched sysupgrade `BOARD`.
+`scripts/`, resolves and bakes the latest stable cores and dashboards (downloading the
+matching Bun for Yacd-meta when needed), runs `scripts/verify-precompile.sh` before
+`make download`, records lede/feed commits and resolved core/dashboard versions,
+hashes and URLs in `sources.lock`, and fails on a missing/forbidden package, over-size
+image, missing/wrong core or dashboard, or mismatched sysupgrade `BOARD`.
+
+### Cores at build time
+
+There are **no hand-maintained core pins in the workflow**. Each build resolves the latest
+stable GitHub release, so a routine image rebuild also picks up core updates:
+
+- **mihomo (both flavors):** latest stable release tag → `mihomo-linux-arm64-<tag>.gz`;
+  the release asset size/digest are verified when GitHub provides them, the archive is
+  gunzipped and checked as an arm64 ELF, and `mihomo.pin` records the tag, archive SHA256,
+  uncompressed binary SHA256 and download URL.
+- **sing-box (Momo):** latest stable release tag →
+  `sing-box-<version>-linux-arm64-musl.tar.gz`; same release metadata/checks, safe tarball
+  validation, static-musl/arm64 ELF checks, and `sing-box.pin` records the bare version,
+  archive SHA256, binary SHA256 and URL.
+
+Release resolution rejects drafts, prereleases and non-`X.Y.Z` tags. `sources.lock`
+carries `mihomo_version/sha256/binary_sha256/url` (both flavors), and on Momo also
+`sing_box_version/sha256/binary_sha256/url`; release notes show the resolved versions.
+`verify-precompile.sh` checks each pin against the staged binary. To replay a specific
+build, pass the recorded version to the bake scripts (`MIHOMO_VERSION=<tag>`, or on Momo
+`SING_BOX_VERSION=<version>`); the workflow itself always takes the latest stable release.
 
 ### Dashboards at build time
 
@@ -93,7 +115,7 @@ exactly what it used:
 `yacd_meta_version/commit/source_sha256/bun_version/bundle_sha256/url`; release notes
 show the resolved versions. `verify-precompile.sh` checks the baked UIs against those
 pin files. To replay a specific build, pass optional overrides to the bake scripts
-(`METACUBEXD_VERSION=v1.280.2`, or on Momo `YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=<commit>`);
+(`METACUBEXD_VERSION=<tag>`, or on Momo `YACD_META_VERSION=<tag> YACD_META_COMMIT=<commit>`);
 the workflow itself always takes the latest releases.
 
 **Why Yacd-meta is built from source:** its releases have **no frontend assets**, only
@@ -104,33 +126,39 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
 
 ### Fail-fast checks
 
-1. `patch-momo-makefile.sh`, `patch-openclash-init.sh`,
-   `patch-openclash-dashboard.sh`, `patch-momo-dashboard.sh` abort if their expected
-   anchors/files changed, if the feed-bundled OpenClash UI tree cannot be removed, or if
-   momo's default dashboard path/URL changed.
-2. `verify-precompile.sh` runs after feeds, patches and baking: OpenClash package
-   version, rootfs copy recipe, exact `default_dashboard`/type values and fallback,
-   feed UI tree absent, baked MetaCubeXD identity/`_nuxt` layout and `metacubexd.pin`,
-   `SAFE_PATHS`, init core-chown no-op patch, exact download-option set/URLs/prefixes,
-   read-only guard placement, controller/guide/status/settings patches and
-   `default_dashboard` writer allowlist; `zzz-openclash-keep` data keep-list;
-   momo Makefile/Makefile install recipes, `mixin.uc` mappings (path, download URL,
-   controller, secret), `core_only`/`-D $RUN_DIR`, patched `momo.conf`/`migrate.sh`,
-   LuCI preset list and Update/Open Dashboard rpcd contract, `external_control_ui_*`
-   writer allowlist; baked MetaCubeXD/Yacd-meta assets, `yacd-meta.pin` and `zzz-dashboard-defaults`;
-   APK feed-clear policy.
-3. `make defconfig` + `verify-config.sh` enforce target/package invariants (APK-only,
+1. `prepare-feeds.sh` and the `patch-*` scripts abort if the explicit OpenClash feed
+   package is missing, a duplicate luci copy remains, or their expected
+   anchors/files/defaults changed (including the feed-bundled OpenClash UI tree, the
+   `china_ip_route '1'` default, and momo's default dashboard path/URL).
+2. The bake scripts (`bake-mihomo-core.sh`, `bake-sing-box-core.sh`,
+   `bake-openclash-dashboard.sh`, `bake-momo-dashboard.sh`) abort if the latest stable
+   release cannot be resolved, the tag is not stable, the expected asset is missing or
+   its size/digest does not match, an archive is unsafe, or the ELF/static/UI assertions
+   fail. They write the pin files used by `sources.lock`.
+3. `verify-precompile.sh` runs after feeds, patches and baking: explicit OpenClash feed
+   layout and package version, rootfs copy recipe, exact `default_dashboard`/type values
+   and fallback, feed UI tree absent, baked MetaCubeXD identity/`_nuxt` layout and
+   `metacubexd.pin`, `SAFE_PATHS`, the OpenClash init/core guard allowlist and
+   `china_ip_route '1'` default, exact download-option set/URLs/prefixes, read-only guard
+   placement, controller/guide/status/settings patches and `default_dashboard` writer
+   allowlist; `zzz-openclash-keep` data keep-list; momo Makefile/Makefile install
+   recipes, `mixin.uc` mappings (path, download URL, controller, secret),
+   `core_only`/`-D $RUN_DIR`, patched `momo.conf`/`migrate.sh`, LuCI preset list and
+   Update/Open Dashboard rpcd contract, `external_control_ui_*` writer allowlist; baked
+   core pins/binaries (`mihomo.pin`, `sing-box.pin`) and MetaCubeXD/Yacd-meta assets,
+   `yacd-meta.pin` and `zzz-dashboard-defaults`; APK feed-clear policy.
+4. `make defconfig` + `verify-config.sh` enforce target/package invariants (APK-only,
    required/forbidden packages, no `LUCI_LANG_*`/`luci-i18n-*`); primary English-only gate.
-4. `verify-manifest.sh` checks the built squashfs (cores; dashboard assets; no
-   zashboard directories; patched scripts/guide/status/settings; OpenClash init chown
-   patch; `zzz-openclash-keep`; `zzz-dashboard-defaults`;
+5. `verify-manifest.sh` checks the built squashfs (cores and core layout; dashboard assets;
+   no zashboard directories; patched scripts/guide/status/settings; OpenClash init/core
+   guard and `china_ip_route` default; `zzz-openclash-keep`; `zzz-dashboard-defaults`;
    config defaults), UBI size/headroom, sysupgrade `BOARD` and the package manifest
    (including a backstop `luci-i18n-*` check). On failure no artifact/release is published.
 
-`verify-precompile.log` is uploaded with artifacts and failure logs; early failures
-(before `build.log` exists) still upload `logs/diagnostics.txt` with repo/lede/feed
-revisions, copies of the upstream OpenClash init/Makefile/scripts, and any
-patch-step logs captured before the failure. A successful
+`verify-precompile.log`, the patch/bake step logs under `openwrt/logs/`, and the resolved
+pin files are uploaded with failure artifacts. Early failures (before `build.log` exists)
+still upload `logs/diagnostics.txt` with repo/lede/feed revisions and copies of the
+upstream OpenClash init/Makefile/scripts. A successful
 default run creates a release tagged `momo-build-<date>-<run>-<attempt>` / titled
 `AX6000 Momo firmware <date> <run>`, with the sysupgrade image
 (`...-sysupgrade-<date>.bin`), manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt`
@@ -138,11 +166,13 @@ and build log; artifacts are `ax6000-momo-firmware-<run>-<attempt>`. Classic run
 `classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>` and
 artifacts `ax6000-classic-firmware-<run>-<attempt>`.
 
-`EXPECTED_OC_VERSION` in `verify-precompile.sh` is a deliberate tripwire: when upstream
-OpenClash releases a new package version, the run fails and asks for a review of the
-dashboard wiring; update the constant after reviewing. If a guard fires because upstream
-changed its default dashboard/update URL/presets, review the change and update the
-patch/verifier instead of bypassing it.
+`EXPECTED_OC_VERSION` in `verify-precompile.sh` is a deliberate tripwire: OpenClash comes
+from the explicit upstream `openclash` feed (`vernesong/OpenClash` `master`), so when
+upstream promotes a new package version the run fails and asks for a review of the
+dashboard/init/China-route wiring; update the constant after reviewing. The init guard
+allowlist also fails closed if upstream changes the guarded chown/chmod shape or core
+paths. If a guard fires because upstream changed its default dashboard/update URL/presets,
+review the change and update the patch/verifier instead of bypassing it.
 
 ## Flash and recovery
 
@@ -257,8 +287,9 @@ sets `luci.main.lang=en` and deletes `luci.languages`; `verify-config.sh` /
 - **OpenClash / mihomo:** core baked read-only at `/etc/openclash/core/clash_meta` with
   geodata and default providers. `small_flash_memory` must stay `0` (`99-router-defaults`),
   otherwise the init script moves core/geodata to `/tmp` and they vanish after reboot. Do
-  not use the in-app core upload/update buttons; pin a new version and rebuild. The only
-  dashboard is the latest **MetaCubeXD** release resolved at build time, baked read-only
+  not use the in-app core upload/update buttons; rebuild to update (the build resolves the
+  latest stable mihomo release). The only dashboard is the latest **MetaCubeXD** release
+  resolved at build time, baked read-only
   at `/usr/share/openclash/ui/metacubexd`; zashboard is not baked.
   `patch-openclash-dashboard.sh` removes the feed's bundled UI tree, points
   mihomo `external-ui` at `/rom/usr/share/openclash/ui`, adds `/rom/usr/share/openclash`
@@ -327,14 +358,14 @@ With **Keep settings**:
 Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
 
 - The sysupgrade image (kernel + squashfs with both cores, geodata and both dashboards)
-  is ~60–65 MiB, leaving ~41–46 MiB raw `rootfs_data` / ~36–40 MiB usable UBIFS overlay;
-  `verify-manifest.sh` reports exact numbers each build.
+  leaves the balance of the ~106 MiB usable UBI as `rootfs_data`; `verify-manifest.sh`
+  reports exact image size and UBI headroom each build.
 - Clean boot uses ~1–3 MiB (generated configs, host keys, first-run data; momo adds a few
-  KiB of config/secret; logs go to tmpfs under `/var/log/momo/`). Dashboards (MetaCubeXD
-  7.9 MiB + Yacd-meta 2.7 MiB uncompressed) live in the squashfs, not the overlay; both
+  KiB of config/secret; logs go to tmpfs under `/var/log/momo/`). The dashboards
+  (MetaCubeXD and Yacd-meta, uncompressed) live in the squashfs, not the overlay; both
   Update Dashboard buttons fail read-only.
 - Unlike OpenClash's init, `OpenWrt-momo` never `chown`/`chmod`s `/usr/bin/sing-box`, so
-  the 75.4 MiB binary stays in `/rom`.
+  the baked binary stays in `/rom`.
 - OpenClash's writable data lives under `/etc/openclash/` (subscriptions, providers,
   fake-IP history, cache) and counts toward the overlay (typically a few MiB after first
   proxy start; `.mrs` providers are far smaller than YAML).
@@ -344,19 +375,19 @@ Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
   `momo.mixin.cache_store_rdrc=0` for a smaller cache; keep `cache_store_fakeip=1` for
   fake-IP persistence.
 - OpenClash's init runs an unguarded `chown root:root` on the managed core path
-  (`$meta_core_path`; older feeds used the `$CLASH` symlink) on every start; on squashfs
-  that copies the whole 60.2 MiB core into the overlay on first start.
+  (`$CLASH` symlink in raw upstream, `$meta_core_path` in the older vendor copy) on every
+  start; on squashfs that copies the whole baked core into the overlay on first start.
   `patch-openclash-init.sh` replaces that `chown` with a no-op (the core is root-owned in
   the image), so it stays in `/rom`. On an old image, switch the proxy Off, apply the
   patch, remove `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a
   keep-settings sysupgrade).
 - OpenClash's first-boot script writes a keep list for all of `/etc/openclash/`, which
-  would back up the 60 MiB core + geodata on keep-settings upgrades.
+  would back up the baked core + geodata on keep-settings upgrades.
   `files/etc/uci-defaults/zzz-openclash-keep` replaces it with `config/`, `custom/` and
   `overwrite/`. `99-router-defaults` removes a stray `/sysupgrade.tgz`.
-- OpenClash's first-boot uci-defaults also copies baked `oc-cn-domain.mrs` (~544 KiB) and
-  china IP sets (~132 KiB) into `/usr/share/openclash/backup` (~772 KiB) for LuCI's
-  restore-default actions; remove that directory if unused.
+- OpenClash's first-boot uci-defaults also copies bundled geo/rule files into
+  `/usr/share/openclash/backup` for LuCI's restore-default actions; remove that directory
+  if unused.
 
 Inspect the overlay:
 
@@ -395,21 +426,26 @@ apk list --installed nano    # apk info nano / apk del nano
 ## Maintenance
 
 - **Update firmware:** run the workflow again; it follows lede/feeds, resolves the
-  latest dashboard releases and creates a release if the build passes.
+  latest stable cores and dashboards and creates a release if the build passes.
 - **Master broken:** rerun with `lede_ref=<last green commit>`. Feeds stay current; if
   they also drifted, use feed revisions from the last good `sources.lock`.
-- **Bump mihomo/sing-box:** edit `MIHOMO_*`/`SING_BOX_*` in the workflow env
-  (`openwrt-build.yml`; mihomo also in `openwrt-build-classic.yml` for Classic);
-  see [Build](#build). Dashboards need no manual bump: each build takes the latest
-  release. Cores are read-only in `/rom`.
-- **Upstream dashboard contracts:** OpenClash package version/default/download
-  options and momo default UI path/URL/presets are asserted by the patch scripts and
-  `verify-precompile.sh`. When upstream switches defaults, review the failing guard and
-  update the patch/verifier; do not bypass it.
+- **Core/dashboard versions:** need no manual bump. Each build resolves the latest stable
+  mihomo/sing-box releases and latest dashboards, records them in the pin files and
+  `sources.lock`, and shows them in the release notes; cores are read-only in `/rom`. To
+  replay a previous build, pass the recorded versions to the bake scripts (see
+  [Cores at build time](#cores-at-build-time) and
+  [Dashboards at build time](#dashboards-at-build-time)); the workflow itself always takes
+  the latest releases.
+- **Upstream OpenClash contracts:** OpenClash comes from the explicit upstream `openclash`
+  feed (`vernesong/OpenClash` `master`); `scripts/prepare-feeds.sh` strips the luci feed
+  duplicate, `patch-openclash-*.sh` and the guard helpers enforce the dashboard, init/core
+  chown and `china_ip_route` contracts, and the momo default UI path/URL/presets are
+  asserted too. When upstream switches defaults or the guard shape, review the failing
+  guard and update the patch/verifier; do not bypass it.
 - **Packages/kernel:** edit `configs/ax6000.seed`; verifiers fail on missing/forbidden
   symbols. Runtime `.apk` installs are for experiments only.
 - **Rollback:** keep the last good release image and `sources.lock`; pass the recorded
-  dashboard version/commit overrides to the bake scripts to replay it.
+  core versions and dashboard version/commit overrides to the bake scripts to replay it.
 - **Host-tools race:** lede's `tools/Makefile` misses `dwarves → cmake`; the workflow runs
   `patch-lede-tools.sh` (idempotent, upstream bug workaround).
 
@@ -428,8 +464,8 @@ apk list --installed nano    # apk info nano / apk del nano
 - **BBR inactive:** `sysctl net.ipv4.tcp_congestion_control`; firewall `tcpcca` must be
   `bbr`. **Fastpath wrong:** `nft list ruleset | grep -A4 flowtable` (only when proxy
   Off), `dmesg | grep -iE 'ppe|wed'`; re-run Proxy Switch.
-- **Overlay jumped ~28 MiB after first proxy start:** unpatched OpenClash copied the core
-  (see Sysupgrade/overlay). **Update Dashboard errors/nothing:** intentional; rebuild
+- **Overlay jumped by tens of MiB after first proxy start:** unpatched OpenClash copied the
+  core (see Sysupgrade/overlay). **Update Dashboard errors/nothing:** intentional; rebuild
   to update the dashboards. If overlay grows by MiB under `/overlay/upper/usr/share/openclash/ui` or
   `/overlay/upper/etc/momo/run/ui`, a bypassed patch let a dashboard copy up; reflash.
 - **OpenClash missing/blank panel after upgrading from an old image:** a preserved
@@ -453,21 +489,25 @@ The GitHub workflow is authoritative; a rough manual build:
 1. Clone lede to `openwrt/`; run `scripts/patch-lede-tools.sh openwrt` and
    `scripts/patch-default-settings.sh openwrt`; copy `files/.` to `openwrt/files/` and
    `configs/feeds.conf` to `openwrt/feeds.conf`.
-2. In `openwrt/`: `./scripts/feeds update -a`; `../scripts/patch-momo-makefile.sh`;
-   `./scripts/feeds update -i && ./scripts/feeds install -a`;
+2. In `openwrt/`: `./scripts/feeds update -a`; `../scripts/prepare-feeds.sh`;
+   `../scripts/patch-momo-makefile.sh`; `./scripts/feeds update -i && ./scripts/feeds install -a`;
    `../scripts/patch-openclash-init.sh`; `../scripts/patch-openclash-dashboard.sh`;
-   `../scripts/patch-momo-dashboard.sh`.
-3. Bake the `mihomo`/`sing-box` cores as the workflow does, then the dashboards.
-   The scripts resolve the latest releases and download the matching Bun for
-   Yacd-meta automatically; optional overrides are shown for replaying a version:
+   `../scripts/patch-openclash-defaults.sh`; `../scripts/patch-momo-dashboard.sh`.
+3. Bake the latest stable cores and dashboards as the workflow does. The scripts resolve
+   the latest stable releases and download the matching Bun for Yacd-meta automatically;
+   optional overrides are shown for replaying versions from a previous `sources.lock`:
 
    ```sh
+   scripts/bake-mihomo-core.sh openwrt
+   scripts/bake-sing-box-core.sh openwrt
    scripts/bake-openclash-dashboard.sh openwrt
    scripts/bake-momo-dashboard.sh openwrt
 
    # optional: replay exact versions from a previous sources.lock
-   METACUBEXD_VERSION=v1.280.2 scripts/bake-openclash-dashboard.sh openwrt
-   YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=aa14bc21bf8e270a5db94a17bfa400aa9e0e3edd \
+   MIHOMO_VERSION=<tag> scripts/bake-mihomo-core.sh openwrt
+   SING_BOX_VERSION=<version> scripts/bake-sing-box-core.sh openwrt
+   METACUBEXD_VERSION=<tag> scripts/bake-openclash-dashboard.sh openwrt
+   YACD_META_VERSION=<tag> YACD_META_COMMIT=<commit> \
      scripts/bake-momo-dashboard.sh openwrt
    ```
 
@@ -482,5 +522,6 @@ a small VM to avoid OOM during Ruby/host builds.
 ## Sources
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
-nikkinikki-org/OpenWrt-momo, SagerNet/sing-box, vernesong/OpenClash,
+nikkinikki-org/OpenWrt-momo, SagerNet/sing-box, vernesong/OpenClash (explicit
+`openclash` feed),
 MetaCubeX/mihomo, MetaCubeX/metacubexd, MetaCubeX/Yacd-meta, openwrt/mt76.
