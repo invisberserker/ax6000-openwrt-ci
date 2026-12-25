@@ -3,7 +3,7 @@
 #
 # The core is baked into the squashfs read-only. At startup OpenClash's init
 # runs `chown root:root` on the managed core path (`$CLASH` in raw upstream,
-# `$meta_core_path` in the older vendor copy). On squashfs chown triggers
+# `$meta_core_path` in the newer coolsnowwolf/luci vendor copy). On squashfs chown triggers
 # overlayfs copy-up of the whole multi-ten-MiB core before applying the metadata
 # change, even when the owner is already root:root; UBIFS compresses that to a
 # large fraction of the ~48 MiB overlay.

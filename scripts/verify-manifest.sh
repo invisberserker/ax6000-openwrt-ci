@@ -157,7 +157,7 @@ done
 # luci-i18n-* fails before compile); this confirms the actual built package
 # manifest agrees. If it fires here, the compile step may have succeeded but
 # the workflow run fails and no artifact/release is published.
-if awk '$1 ~ /^luci-i18n-/' "$MANIFEST" | grep -q .; then
+if awk '$1 ~ /^luci-i18n-/ { found = 1 } END { exit found ? 0 : 1 }' "$MANIFEST"; then
 	echo "verify-manifest: forbidden LuCI translation package present" >&2
 	fail=1
 fi
@@ -180,11 +180,11 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 TAR_VERBOSE="$TMP_DIR/tar.list"
 tar -tvf "$IMAGE" > "$TAR_VERBOSE" 2>/dev/null || true
 
-if ! awk '{ print $NF }' "$TAR_VERBOSE" | grep -qE '/CONTROL$'; then
+if ! grep -qE '/CONTROL$' "$TAR_VERBOSE"; then
 	echo "verify-manifest: image has no CONTROL file" >&2
 	fail=1
 else
-	CONTROL="$(awk '{ print $NF }' "$TAR_VERBOSE" | grep -E '/CONTROL$' | head -n1)"
+	CONTROL="$(awk '{ n = split($0, a, " "); if (a[n] ~ /\/CONTROL$/) { print a[n]; exit } }' "$TAR_VERBOSE")"
 	BOARD="$(tar -xOf "$IMAGE" "$CONTROL" 2>/dev/null | sed -n 's/^BOARD=//p' | head -n1 || true)"
 	if [ "$BOARD" != "xiaomi_redmi-router-ax6000" ]; then
 		echo "verify-manifest: unexpected BOARD='$BOARD' (want xiaomi_redmi-router-ax6000)" >&2
@@ -227,7 +227,7 @@ if [ "$KERNEL_BYTES" -gt 0 ] && [ "$ROOT_BYTES" -gt 0 ]; then
 		"$(awk -v b="$USABLE_UBIFS_BYTES" 'BEGIN { printf "%.2f", b/1048576 }')"
 fi
 
-# Verify both baked proxy cores exist inside the squashfs rootfs with 0755 root/root.
+# Verify the baked mihomo core exists inside the squashfs rootfs with 0755 root/root.
 if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 	ROOT_IMG="$TMP_DIR/root.squashfs"
 	SQFS_LIST="$TMP_DIR/squashfs.list"

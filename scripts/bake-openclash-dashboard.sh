@@ -12,7 +12,7 @@
 #
 # Usage:
 #   scripts/bake-openclash-dashboard.sh [openwrt-tree] [version]
-#   METACUBEXD_VERSION=v1.280.2 scripts/bake-openclash-dashboard.sh [openwrt-tree]
+#   METACUBEXD_VERSION=<tag> scripts/bake-openclash-dashboard.sh [openwrt-tree]
 #
 # With no version, the latest GitHub release tag is resolved at build time.
 set -euo pipefail
@@ -42,7 +42,7 @@ fi
 
 case "$VERSION" in
 	v[0-9]*) ;;
-	*) echo "bake-openclash-dashboard: MetaCubeXD version must be a release tag like v1.280.2, got '$VERSION'" >&2; exit 1 ;;
+	*) echo "bake-openclash-dashboard: MetaCubeXD version must be a release tag like vX.Y.Z, got '$VERSION'" >&2; exit 1 ;;
 esac
 if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9][0-9A-Za-z._-]*$'; then
 	echo "bake-openclash-dashboard: unsafe MetaCubeXD version '$VERSION'" >&2
@@ -62,11 +62,13 @@ SHA256="$(sha256sum "$TMP/metacubexd.tgz" | awk '{print $1}')"
 
 # Refuse path traversal and non-regular entries (symlinks, hardlinks, devices)
 # before extracting the upstream tarball.
-if tar -tzf "$TMP/metacubexd.tgz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+tar -tzf "$TMP/metacubexd.tgz" > "$TMP/entries.list"
+if grep -Eq '(^/|(^|/)\.\.(/|$))' "$TMP/entries.list"; then
 	echo "bake-openclash-dashboard: archive contains unsafe paths" >&2
 	exit 1
 fi
-if tar -tvzf "$TMP/metacubexd.tgz" | awk '$1 !~ /^[-d]/ { bad = 1; print } END { exit bad ? 1 : 0 }'; then
+tar -tvzf "$TMP/metacubexd.tgz" > "$TMP/entries.verbose"
+if awk '$1 !~ /^[-d]/ { bad = 1; print } END { exit bad ? 1 : 0 }' "$TMP/entries.verbose"; then
 	:
 else
 	echo "bake-openclash-dashboard: refusing archive containing non-regular entries" >&2

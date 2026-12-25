@@ -1,0 +1,76 @@
+#!/bin/sh
+# Remove Momo-flavor (momo / sing-box + Yacd-meta) leftovers after a
+# "Keep settings" sysupgrade to this classic-flavor image.
+#
+# LEDE's base-files package keeps the whole /etc/config/ directory (its
+# directory conffile becomes /lib/upgrade/keep.d/base-files), so
+# /etc/config/momo and firewall.momo can survive the flash even though the
+# momo package is gone. Momo's own /lib/upgrade/keep.d/momo keeps
+# /etc/momo/profiles/ and /etc/momo/subscriptions/, and /etc/crontabs/ is kept
+# by /lib/upgrade/keep.d/busybox. The reverse image runs the matching
+# zzz-flavor-cleanup to remove classic leftovers.
+#
+# Runs as zzz-* so all package uci-defaults (luci-openclash, luci-ssr-plus)
+# have finished. Idempotent; never touches shared OpenClash, network, wireless,
+# DHCP or LuCI settings.
+
+# Delete every anonymous ucitrack section of a given type. Returns 0 when at
+# least one section was removed.
+delete_anon_sections() {
+	_del_cfg="$1"
+	_del_type="$2"
+	_del_n=0
+	while [ "$_del_n" -lt 16 ] && uci -q show "$_del_cfg" 2>/dev/null | grep -qF "${_del_cfg}.@${_del_type}["; do
+		uci -q delete "${_del_cfg}.@${_del_type}[-1]" || break
+		_del_n=$((_del_n + 1))
+	done
+	[ "$_del_n" -gt 0 ]
+}
+
+# 1. Firewall include added by momo's 99_firewall_momo uci-defaults. It points
+#    at /etc/momo/scripts/firewall_include.sh, which does not exist in this
+#    image (fw4 would only warn "unreachable path" and skip it).
+changed_firewall=0
+if uci -q get firewall.momo >/dev/null 2>&1; then
+	uci -q delete firewall.momo
+	changed_firewall=1
+fi
+
+# 2. Defensive: Momo does not currently register ucitrack entries, but remove
+#    any anonymous `momo` entry from a previous/future package version.
+changed_ucitrack=0
+delete_anon_sections ucitrack momo && changed_ucitrack=1
+
+[ "$changed_firewall" = 1 ] && uci -q commit firewall
+[ "$changed_ucitrack" = 1 ] && uci -q commit ucitrack
+
+# 3. Momo cron jobs written with #momo markers into the preserved crontab.
+if [ -f /etc/crontabs/root ] && grep -q '#momo' /etc/crontabs/root; then
+	sed -i -e '/#momo/d' -e '/\/etc\/init\.d\/momo/d' /etc/crontabs/root
+fi
+
+# 4. Flavor-owned config, user data and defensive sing-box locations. Momo's
+#    profiles/subscriptions were kept by keep.d/momo and master's
+#    /etc/sysupgrade.conf, so a keep-settings switch restores them here.
+rm -rf /etc/momo /etc/sing-box
+rm -f /etc/config/momo /etc/config/sing-box
+rm -f /etc/hotplug.d/net/99-momo
+
+# 5. /etc/sysupgrade.conf is a base-files static conffile whose package checksum
+#    is the empty template; the repo overlay changes it, so the OLD image's
+#    copy is restored over this image's copy on every keep-settings upgrade.
+#    Drop momo entries and keep the shared OpenClash data entries.
+if [ -f /etc/sysupgrade.conf ]; then
+	if grep -qE '^/etc/(momo|sing-box)/' /etc/sysupgrade.conf; then
+		sed -i -e '/^\/etc\/momo\//d' -e '/^\/etc\/sing-box\//d' /etc/sysupgrade.conf
+	fi
+	[ -s /etc/sysupgrade.conf ] && [ -n "$(tail -c 1 /etc/sysupgrade.conf 2>/dev/null)" ] && echo >> /etc/sysupgrade.conf
+	for line in \
+		/etc/openclash/config/ \
+		/etc/openclash/custom/ \
+		/etc/openclash/overwrite/; do
+		grep -qxF "$line" /etc/sysupgrade.conf || echo "$line" >> /etc/sysupgrade.conf
+	done
+fi
+
+exit 0
