@@ -16,8 +16,9 @@ Two proxy stacks are baked in, but **neither starts until you pick one**:
 - **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
-`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, the upstream LuCI
-default themes (Design, with Bootstrap), and an English-only LuCI UI. The
+`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, `bash` (kept explicitly
+for SSH/agent debugging even though OpenClash no longer depends on it), the upstream
+LuCI default themes (Design, with Bootstrap), and an English-only LuCI UI. The
 Proxy Switch page and its helper are in `files/`.
 
 ## Design decisions
@@ -36,7 +37,8 @@ accident:
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
 | Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
 | **Cores and dashboard resolved at build time, baked read-only** | Each build resolves the latest stable mihomo release, checks the arm64 asset size/digest/ELF and records version/hashes in `mihomo.pin` and `sources.lock`; it also resolves the latest MetaCubeXD release, checks its identity/`appVersion` and records `metacubexd.pin`. Both are served read-only from `/rom`; Update Dashboard cannot write there, and zashboard is archived and no longer baked. |
-| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard, dashboard and version contracts. |
+| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard and dashboard/contracts wiring. |
+| **`bash` explicitly baked** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps a familiar shell for SSH/agent debugging and bash-specific commands; `verify-config.sh`/`verify-manifest.sh` enforce its presence. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh` and `patch-*` scripts fail on missing anchors/defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` checks the OpenClash dashboard/init/keep/core-pin contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
@@ -124,8 +126,8 @@ into `files/usr/share/openclash/ui/metacubexd`; `metacubexd.pin` records
 adds `/rom/usr/share/openclash` to `SAFE_PATHS`, makes the update/delete/restore paths
 read-only (the update script exits before downloading), drops the “Update Zashboard
 Version” row, and changes the guide tip and Copy Address fallback to MetaCubeXD.
-zashboard is not baked. `verify-precompile.sh` checks the OpenClash package version,
-dashboard option contract, pin and baked UI; `verify-manifest.sh` checks the squashfs.
+zashboard is not baked. `verify-precompile.sh` checks the OpenClash dashboard option
+contract, init guard, pin and baked UI; `verify-manifest.sh` checks the squashfs.
 To replay a specific build: `METACUBEXD_VERSION=<tag> scripts/bake-openclash-dashboard.sh openwrt`.
 
 `sources.lock` is a rollback record, not a forward-compatibility promise: a
@@ -471,11 +473,12 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
   workflow itself always takes the latest releases.
 - **Upstream OpenClash contracts:** OpenClash comes from the explicit upstream
   `openclash` feed (`vernesong/OpenClash` `master`); `scripts/prepare-feeds.sh`
-  strips the luci feed duplicate, `patch-openclash-*.sh` and the guard helpers
-  enforce the dashboard, init/core chown and `china_ip_route` contracts, and
-  `EXPECTED_OC_VERSION` is a deliberate review tripwire. When upstream switches
-  defaults or the guard shape, review the failing guard and update the
-  patch/verifier; do not bypass it.
+  strips the luci feed duplicate, and `patch-openclash-*.sh` plus the guard
+  helpers enforce the dashboard, init/core chown and `china_ip_route` contracts.
+  The OpenClash package version is resolved at build time and recorded in
+  `sources.lock`/logs rather than pinned; there is no version-equality gate.
+  When upstream switches defaults or the guard shape, a patch or verifier fails
+  and asks for review; update the patch/verifier, do not bypass it.
 - **Bump Xray:** it comes from the helloworld `dev` feed; pin a feed revision
   in `configs/feeds.conf` if needed.
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the

@@ -135,6 +135,10 @@ require PACKAGE_luci-proto-ipv6
 require PACKAGE_zram-swap
 require PACKAGE_htpdate
 
+# bash is explicitly selected in the seed (OpenClash no longer depends on +bash);
+# it stays in the image for SSH/agent debugging and bash-specific commands.
+require PACKAGE_bash
+
 # UI extras deliberately kept
 require PACKAGE_luci-app-upnp
 require PACKAGE_luci-app-ddns

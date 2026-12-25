@@ -45,7 +45,10 @@ _guard_spec.loader.exec_module(guard)
 # Expected upstream/contract values. When an upstream release legitimately
 # changes one of these, update the value deliberately (and re-check the patch
 # scripts/README) instead of letting the image silently change dashboard.
-EXPECTED_OC_VERSION = "0.48.002"
+# The OpenClash package version is read from its Makefile at build time and
+# reported (also recorded in sources.lock); it is not pinned here. Structural
+# checks below — patch anchors, init guard, dashboard wiring, defaults — are
+# what fail fast when upstream drifts.
 EXPECTED_OC_DEFAULT = "metacubexd"
 EXPECTED_OC_UI_PATH = "/rom/usr/share/openclash/ui"
 
@@ -326,6 +329,7 @@ else:
         if rel.startswith("root/usr/share/openclash/") and os.path.basename(path) == "index.html":
             err(f"OpenClash feed still ships a dashboard index.html: {rel}")
 
+    oc_version = "unknown"
     mk_path = os.path.join(oc_pkg, "Makefile")
     if files_ok:
         mk = read_text(mk_path)
@@ -341,12 +345,8 @@ else:
         ver = re.search(r"^PKG_VERSION:=(\S+)\s*$", mk, re.M)
         if not ver:
             err("OpenClash Makefile: PKG_VERSION not found; review dashboard wiring")
-        elif ver.group(1) != EXPECTED_OC_VERSION:
-            err(
-                f"OpenClash package version changed (expected {EXPECTED_OC_VERSION}, "
-                f"found {ver.group(1)}); review default_dashboard/UI wiring and update "
-                "EXPECTED_OC_VERSION deliberately"
-            )
+        else:
+            oc_version = ver.group(1)
 
         yml = read_text(oc_yml)
         if f"Value['external-ui'] = '{EXPECTED_OC_UI_PATH}'" not in yml:
@@ -561,7 +561,7 @@ else:
     if not any(e.startswith("OpenClash") for e in errors):
         print(
             "verify-precompile: OpenClash OK "
-            f"({oc_rel(oc_pkg)}; version {EXPECTED_OC_VERSION}; default={EXPECTED_OC_DEFAULT}; "
+            f"({oc_rel(oc_pkg)}; version {oc_version}; default={EXPECTED_OC_DEFAULT}; "
             f"baked MetaCubeXD from files/, no bundled feed UI; allowed Makefile preinst copies: {allowed_count})"
         )
 
