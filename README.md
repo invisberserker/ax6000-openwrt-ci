@@ -27,7 +27,7 @@ Proxy Switch page/helper in `files/`.
 | **BBR + fq**, and firewall `tcpcca='bbr'` | Speeds up TCP the router terminates (proxy upstream legs, downloads, DNS/TCP); forwarded NAT and Wi-Fi airtime are unaffected. lede's firewall4 patch otherwise resets `tcpcca` to cubic on every start. |
 | **APK pinned explicitly** (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out if upstream flips again. |
 | **Remote APK feeds cleared; local `.apk` still allowed** | `99-zz-immutable-apk` truncates `distfeeds.list` so `apk upgrade` cannot pull packages for another snapshot/kernel ABI. Local `apk add --no-network /tmp/pkg.apk` still works (policy, not a lock). |
-| **Cores, geodata and dashboards baked read-only** | 54.7 MiB `clash_meta`, 83 MiB `sing-box`, 10 MiB geodata and ~10.6 MiB of dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; Update Dashboard cannot write there. |
+| **Cores, geodata and dashboards baked read-only** | 60.2 MiB `clash_meta`, 75.4 MiB `sing-box`, 10 MiB geodata and ~10.6 MiB of dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; Update Dashboard cannot write there. |
 | **Dashboards resolved at build time, not feed bundles** | OpenClash's feed source tree ships year-old UI snapshots. Each build resolves the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions, commits and hashes are recorded in `sources.lock`; zashboard is archived and dropped sing-box support. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors or changed dashboard defaults; `verify-precompile.sh` asserts the expected contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
 | **LuCI theme follows upstream defaults** (Design, with Bootstrap) | Actively maintained; opting out kept breaking when new Design defaults were added. Size is not a functional requirement. |
@@ -324,14 +324,14 @@ With **Keep settings**:
 Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
 
 - The sysupgrade image (kernel + squashfs with both cores, geodata and both dashboards)
-  is ~58–63 MiB, leaving ~43–47 MiB raw `rootfs_data` / ~38–41 MiB usable UBIFS overlay;
+  is ~60–65 MiB, leaving ~41–46 MiB raw `rootfs_data` / ~36–40 MiB usable UBIFS overlay;
   `verify-manifest.sh` reports exact numbers each build.
 - Clean boot uses ~1–3 MiB (generated configs, host keys, first-run data; momo adds a few
   KiB of config/secret; logs go to tmpfs under `/var/log/momo/`). Dashboards (MetaCubeXD
   7.9 MiB + Yacd-meta 2.7 MiB uncompressed) live in the squashfs, not the overlay; both
   Update Dashboard buttons fail read-only.
 - Unlike OpenClash's init, `OpenWrt-momo` never `chown`/`chmod`s `/usr/bin/sing-box`, so
-  the 83 MiB binary stays in `/rom`.
+  the 75.4 MiB binary stays in `/rom`.
 - OpenClash's writable data lives under `/etc/openclash/` (subscriptions, providers,
   fake-IP history, cache) and counts toward the overlay (typically a few MiB after first
   proxy start; `.mrs` providers are far smaller than YAML).
@@ -341,13 +341,13 @@ Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
   `momo.mixin.cache_store_rdrc=0` for a smaller cache; keep `cache_store_fakeip=1` for
   fake-IP persistence.
 - OpenClash's init unconditionally `chown`s the core; on squashfs that copies the whole
-  54.7 MiB core into the overlay on first start. `patch-openclash-init.sh` replaces that
+  60.2 MiB core into the overlay on first start. `patch-openclash-init.sh` replaces that
   `chown` with a no-op (the core is root-owned in the image), so it stays in `/rom`. On
   an old image, switch the proxy Off, apply the patch, remove
   `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a keep-settings
   sysupgrade).
 - OpenClash's first-boot script writes a keep list for all of `/etc/openclash/`, which
-  would back up the 55 MiB core + geodata on keep-settings upgrades.
+  would back up the 60 MiB core + geodata on keep-settings upgrades.
   `files/etc/uci-defaults/zzz-openclash-keep` replaces it with `config/`, `custom/` and
   `overwrite/`. `99-router-defaults` removes a stray `/sysupgrade.tgz`.
 - OpenClash's first-boot uci-defaults also copies baked `oc-cn-domain.mrs` (~544 KiB) and

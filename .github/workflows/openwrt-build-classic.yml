@@ -22,8 +22,8 @@ env:
   CONFIG_FILE: configs/ax6000.seed
   PACKAGE_MANAGER: apk-openssl
   TZ: Asia/Tokyo
-  MIHOMO_VERSION: v1.19.35
-  MIHOMO_SHA256: c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
+  MIHOMO_VERSION: v1.19.36
+  MIHOMO_SHA256: 8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925
 
 permissions:
   contents: write

@@ -2,9 +2,9 @@
 # Remove OpenClash's unconditional chown of the core.
 #
 # The core is baked into the squashfs, and /etc/openclash/clash is a symlink to
-# it. chown() follows the symlink and overlayfs copies the whole 54.7 MiB file
+# it. chown() follows the symlink and overlayfs copies the whole 60.2 MiB file
 # into the writable overlay before applying the metadata change, even when the
-# owner is already root:root. UBIFS compresses that to roughly 20-28 MiB, which
+# owner is already root:root. UBIFS compresses that to roughly 22-31 MiB, which
 # is most of the ~36.6 MiB overlay.
 #
 # Replace the chown with a no-op instead of guarding it with stat: busybox stat
