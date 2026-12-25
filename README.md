@@ -127,7 +127,10 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
    config defaults), UBI size/headroom, sysupgrade `BOARD` and the package manifest
    (including a backstop `luci-i18n-*` check). On failure no artifact/release is published.
 
-`verify-precompile.log` is uploaded with artifacts and failure logs. A successful
+`verify-precompile.log` is uploaded with artifacts and failure logs; early failures
+(before `build.log` exists) still upload `logs/diagnostics.txt` with repo/lede/feed
+revisions, copies of the upstream OpenClash init/Makefile/scripts, and any
+patch-step logs captured before the failure. A successful
 default run creates a release tagged `momo-build-<date>-<run>-<attempt>` / titled
 `AX6000 Momo firmware <date> <run>`, with the sysupgrade image
 (`...-sysupgrade-<date>.bin`), manifest, `SHA256SUMS`, `sources.lock`, `diffconfig.txt`
@@ -340,12 +343,13 @@ Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
   the audited run). Set `experimental.cache_file.store_dns=false` and
   `momo.mixin.cache_store_rdrc=0` for a smaller cache; keep `cache_store_fakeip=1` for
   fake-IP persistence.
-- OpenClash's init unconditionally `chown`s the core; on squashfs that copies the whole
-  60.2 MiB core into the overlay on first start. `patch-openclash-init.sh` replaces that
-  `chown` with a no-op (the core is root-owned in the image), so it stays in `/rom`. On
-  an old image, switch the proxy Off, apply the patch, remove
-  `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a keep-settings
-  sysupgrade).
+- OpenClash's init runs an unguarded `chown root:root` on the managed core path
+  (`$meta_core_path`; older feeds used the `$CLASH` symlink) on every start; on squashfs
+  that copies the whole 60.2 MiB core into the overlay on first start.
+  `patch-openclash-init.sh` replaces that `chown` with a no-op (the core is root-owned in
+  the image), so it stays in `/rom`. On an old image, switch the proxy Off, apply the
+  patch, remove `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a
+  keep-settings sysupgrade).
 - OpenClash's first-boot script writes a keep list for all of `/etc/openclash/`, which
   would back up the 60 MiB core + geodata on keep-settings upgrades.
   `files/etc/uci-defaults/zzz-openclash-keep` replaces it with `config/`, `custom/` and

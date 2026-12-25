@@ -166,13 +166,15 @@ jobs:
         working-directory: openwrt
         run: |
           set -euo pipefail
-          ../scripts/patch-openclash-init.sh
+          mkdir -p logs
+          ../scripts/patch-openclash-init.sh 2>&1 | tee logs/patch-openclash-init.log
 
       - name: Patch OpenClash dashboards (MetaCubeXD, read-only /rom)
         working-directory: openwrt
         run: |
           set -euo pipefail
-          ../scripts/patch-openclash-dashboard.sh
+          mkdir -p logs
+          ../scripts/patch-openclash-dashboard.sh 2>&1 | tee logs/patch-openclash-dashboard.log
 
       - name: Bake mihomo (clash_meta) core
         working-directory: openwrt
@@ -321,6 +323,58 @@ jobs:
             openwrt/sources.lock \
             openwrt/diffconfig.txt \
             openwrt/build.log
+
+      - name: Collect failure diagnostics
+        if: failure() || cancelled()
+        run: |
+          set +e
+          mkdir -p openwrt/logs
+          diag=openwrt/logs/diagnostics.txt
+          {
+            echo "collected_at=$(date -u +%FT%TZ)"
+            echo "workflow=${GITHUB_WORKFLOW:-}"
+            echo "event=${GITHUB_EVENT_NAME:-}"
+            echo "ref=${GITHUB_REF:-}"
+            echo "sha=${GITHUB_SHA:-}"
+            echo "repo=$(git rev-parse --verify -q HEAD 2>/dev/null || echo unknown)"
+            echo "lede_ref=${LEDE_REF:-}"
+            if [ -d openwrt/.git ]; then
+              echo "lede=$(git -C openwrt rev-parse --verify -q HEAD 2>/dev/null || echo unknown)"
+              git -C openwrt log -1 --format='lede_commit=%h %cd %s' --date=iso 2>/dev/null || true
+            fi
+            for d in openwrt/feeds/*; do
+              [ -d "$d/.git" ] || continue
+              feed="$(basename "$d")"
+              echo "feed.${feed}=$(git -C "$d" rev-parse --verify -q HEAD 2>/dev/null || echo unknown)"
+              echo "feed.${feed}.commit=$(git -C "$d" log -1 --format='%h %cd %s' --date=iso 2>/dev/null || echo unknown)"
+              dirty="$(git -C "$d" status --porcelain --untracked-files=no 2>/dev/null || true)"
+              if [ -n "$dirty" ]; then
+                echo "feed.${feed}.dirty=true"
+                printf '%s\n' "$dirty" | sed "s/^/feed.${feed}.status /"
+              else
+                echo "feed.${feed}.dirty=false"
+              fi
+            done
+          } > "$diag" 2>&1
+          if [ -f openwrt/feeds.conf ]; then
+            cp openwrt/feeds.conf openwrt/logs/feeds.conf 2>/dev/null
+          fi
+          for oc in openwrt/feeds/*/applications/luci-app-openclash; do
+            [ -d "$oc" ] || continue
+            mkdir -p openwrt/logs/openclash
+            cp "$oc/Makefile" openwrt/logs/openclash/Makefile 2>/dev/null
+            cp "$oc/root/etc/init.d/openclash" openwrt/logs/openclash/openclash.init 2>/dev/null
+            cp "$oc/root/usr/share/openclash/yml_change.sh" openwrt/logs/openclash/yml_change.sh 2>/dev/null
+            cp "$oc/root/usr/share/openclash/openclash_download_dashboard.sh" openwrt/logs/openclash/openclash_download_dashboard.sh 2>/dev/null
+            {
+              echo "openclash_path=${oc}"
+              echo "openclash_pkg_version=$(sed -n 's/^PKG_VERSION:=//p' "$oc/Makefile" 2>/dev/null)"
+              echo "openclash_pkg_release=$(sed -n 's/^PKG_RELEASE:=//p' "$oc/Makefile" 2>/dev/null)"
+              echo "openclash_init_sha256=$(sha256sum "$oc/root/etc/init.d/openclash" 2>/dev/null | awk '{print $1}')"
+              echo "openclash_makefile_sha256=$(sha256sum "$oc/Makefile" 2>/dev/null | awk '{print $1}')"
+            } >> "$diag" 2>&1
+          done
+          exit 0
 
       - name: Upload logs on failure
         if: failure() || cancelled()

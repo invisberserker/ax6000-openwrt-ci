@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Remove OpenClash's unconditional chown of the core.
+# Remove OpenClash's unguarded chown of the managed core.
 #
-# The core is baked into the squashfs, and /etc/openclash/clash is a symlink to
-# it. chown() follows the symlink and overlayfs copies the whole 60.2 MiB file
-# into the writable overlay before applying the metadata change, even when the
-# owner is already root:root. UBIFS compresses that to roughly 22-31 MiB, which
-# is most of the ~36.6 MiB overlay.
+# The core is baked into the squashfs read-only. At startup OpenClash's init
+# runs `chown root:root` on the managed core path (`$meta_core_path`; older feed
+# revisions did it through the `$CLASH` symlink). On squashfs chown triggers
+# overlayfs copy-up of the whole 60.2 MiB file before applying the metadata
+# change, even when the owner is already root:root. UBIFS compresses that to
+# roughly 22-31 MiB, which is most of the ~36.6 MiB overlay.
 #
-# Replace the chown with a no-op instead of guarding it with stat: busybox stat
-# is not guaranteed to be enabled in an OpenWrt image and its -L flag is not
-# universal. The baked core is root-owned at build time, and a core installed
-# through the web UI/core updater is created by the root-owned daemon as well,
-# so the chown is unnecessary here.
+# Replace the unguarded chown with a no-op instead of guarding it with stat:
+# busybox stat is not guaranteed to be enabled in an OpenWrt image and its -L
+# flag is not universal. The baked core is root-owned at build time, and a core
+# installed through the web UI/core updater is created by the root-owned daemon
+# as well, so the chown is unnecessary here. The guarded `! -x` chmod/chown
+# block is left intact: the baked core is 0755, so it never takes that path,
+# while it remains useful for a runtime-installed non-executable core.
 set -euo pipefail
 
 root="${1:-.}"
@@ -31,13 +34,19 @@ for init in "${inits[@]}"; do
 		patched=1
 		continue
 	fi
-	count="$(grep -c '^   chown root:root "\$CLASH"$' "$init" || true)"
+	# Match the top-level (exactly 3-space indented) managed-core chown: the
+	# legacy `chown root:root "$CLASH"` form or the newer
+	# `[ -f "$meta_core_path" ] && ... && chown root:root "$meta_core_path"`
+	# chain. Indented (6-space) chown inside the `! -x` block is deliberately
+	# not matched; see the comment above.
+	unguarded='^   (chown|[^ ].* )?chown root:root "\$(CLASH|meta_core_path)"[[:space:]]*$'
+	count="$(grep -cE "$unguarded" "$init" || true)"
 	if [ "$count" -ne 1 ]; then
-		echo "patch-openclash-init: expected exactly one unguarded core chown in $init, found $count" >&2
+		echo "patch-openclash-init: expected exactly one unguarded core chown (root:root on \$CLASH or \$meta_core_path) in $init, found $count; upstream init changed, review scripts/patch-openclash-init.sh" >&2
 		exit 1
 	fi
-	sed -i 's|^   chown root:root "\$CLASH"$|   : # core is root-owned in squashfs; chown would copy it into the overlay|' "$init"
-	if grep -q '^   chown root:root "\$CLASH"$' "$init" || ! grep -q 'core is root-owned in squashfs' "$init"; then
+	sed -i -E "s~$unguarded~   : # core is root-owned in squashfs; chown would copy it into the overlay~" "$init"
+	if grep -qE "$unguarded" "$init" || ! grep -q 'core is root-owned in squashfs' "$init"; then
 		echo "patch-openclash-init: patch verification failed: $init" >&2
 		exit 1
 	fi
