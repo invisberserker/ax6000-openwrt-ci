@@ -13,9 +13,9 @@ Two proxy stacks are baked in, but neither starts until you pick one via
 - **OpenWrt-momo + sing-box** — latest stable static musl core and latest-release Yacd-meta dashboard (both resolved/built at build time).
 
 Also baked: `dnsmasq-full` (nftset/ipset), `wpad-basic-mbedtls`, PPPoE, htpdate, zram-swap,
-`bash` (kept explicitly for SSH/agent debugging even though OpenClash no longer
-depends on it), upstream LuCI default themes (Design + Bootstrap), an English-only LuCI
-UI, and the Proxy Switch page/helper in `files/`.
+`bash` (root's login shell, kept explicitly for SSH/agent debugging even though OpenClash
+no longer depends on it), upstream LuCI default themes (Design + Bootstrap), an
+English-only LuCI UI, and the Proxy Switch page/helper in `files/`.
 
 ## Design decisions
 
@@ -31,7 +31,7 @@ UI, and the Proxy Switch page/helper in `files/`.
 | **Cores, geodata and dashboards baked read-only** | The multi-ten-MiB `clash_meta` and `sing-box` cores, bundled geodata and baked dashboards would fill most of the 36.6 MiB overlay if downloaded/copied up. Served from `/rom`; core/dashboard updates and Update Dashboard cannot write there. |
 | **Cores and dashboards resolved at build time, not pinned by hand** | Each build resolves the latest stable mihomo/sing-box releases and the latest MetaCubeXD release; Momo also resolves the latest Yacd-meta release (built from its tag source). Versions and hashes are recorded in `mihomo.pin`, `sing-box.pin`, `metacubexd.pin`, `yacd-meta.pin` and `sources.lock`; zashboard is archived and dropped sing-box support. |
 | **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard and dashboard/contracts wiring. |
-| **`bash` explicitly baked** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps a familiar shell for SSH/agent debugging and bash-specific commands; `verify-config.sh`/`verify-manifest.sh` enforce its presence. |
+| **`bash` explicitly baked (root login shell)** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps bash for SSH/agent debugging and bash-specific commands, and root's login shell is `/bin/bash` (fresh images via base-files `passwd`; `99-router-defaults` normalizes the old `/bin/ash` entry on keep-settings upgrades). `/bin/sh` and `/bin/ash` stay busybox ash, so init/sysupgrade/post-install scripts using shebangs are unaffected; `verify-config.sh`/`verify-manifest.sh` enforce the package, login shell and `/etc/shells`. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh`/`patch-*` scripts fail on missing anchors or changed defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` asserts the expected contracts and core pins before `make download`; `verify-manifest.sh` checks the built squashfs. A changed assumption is a red run, not a broken flash. |
 | **LuCI theme follows upstream defaults** (Design, with Bootstrap) | Actively maintained; opting out kept breaking when new Design defaults were added. Size is not a functional requirement. |
 | **LuCI English-only** (no translation packages) | No translation requirement; `default-settings` would pull `LUCI_LANG_zh_Hans`. First boot pins `lang=en`, and `verify-config.sh`/`verify-manifest.sh` reject `LUCI_LANG_*`/`luci-i18n-*`. The static dashboards keep their own upstream JS locale strings; no LuCI translation packages are added for them. |
@@ -359,6 +359,12 @@ With **Keep settings**:
   removes stale `/etc/momo/run/ui`, and rewrites a preserved
   `openclash.config.default_dashboard=zashboard`/empty/unknown value to `metacubexd`.
 - The proxy mode is reset to Off by design.
+- Root's login shell is `/bin/bash`; `/bin/sh`/`/bin/ash` remain busybox ash, so init,
+  sysupgrade and package post-install scripts (which run via their shebangs) are
+  unaffected. Fresh images ship the bash root entry in base-files `/etc/passwd`;
+  `99-router-defaults` rewrites the old `/bin/ash` root entry from a preserved
+  `/etc/passwd` and ensures `/bin/bash` is in `/etc/shells`, leaving a deliberately
+  changed shell alone.
 
 ### Switching between Momo and Classic flavors
 

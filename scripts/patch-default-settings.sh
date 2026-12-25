@@ -8,6 +8,8 @@
 #  - keep LuCI English-only by dropping default-settings' language-pack
 #    dependencies and zh-cn catalog (default-settings would otherwise select
 #    LUCI_LANG_zh_Hans and make every app's zh-cn translation package default y);
+#  - make bash root's login shell in the base-files defaults (bash is baked
+#    explicitly); /bin/sh and /bin/ash stay busybox ash for system scripts;
 #  - hostname, timezone, Wi-Fi SSID and LAN subnet (opinionated; edit the
 #    replacements in the python block below to change them).
 # Generators are patched rather than a runtime script, so both a clean boot and
@@ -231,4 +233,66 @@ if errors:
     raise SystemExit(1)
 
 print("patch-default-settings: lede first-boot defaults patched")
+PY
+
+# ---------------------------------------------------------------------------
+# Root login shell: bash. The image bakes bash explicitly (CONFIG_PACKAGE_bash=y
+# in configs/ax6000.seed); /bin/sh and /bin/ash remain busybox ash so init,
+# sysupgrade and package post-install scripts run through their shebangs
+# unchanged. Only root's login/interactive shell is switched here; fresh images
+# get this from base-files, and 99-router-defaults normalizes a preserved old
+# /etc/passwd on keep-settings upgrades.
+python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+errors = []
+
+passwd_path = os.path.join(root, "package/base-files/files/etc/passwd")
+if not os.path.isfile(passwd_path):
+    errors.append(f"missing base-files passwd: {passwd_path}")
+else:
+    with open(passwd_path, "r", encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    found = False
+    changed = False
+    for i, line in enumerate(lines):
+        fields = line.split(":")
+        if len(fields) >= 7 and fields[0] == "root":
+            found = True
+            if fields[6] == "/bin/bash":
+                pass
+            elif fields[6] == "/bin/ash":
+                fields[6] = "/bin/bash"
+                lines[i] = ":".join(fields)
+                changed = True
+            else:
+                errors.append(
+                    f"unexpected root login shell in base-files passwd: {fields[6]!r}"
+                )
+            break
+    if not found:
+        errors.append("root entry not found in base-files passwd")
+    if changed:
+        with open(passwd_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+shells_path = os.path.join(root, "package/base-files/files/etc/shells")
+if not os.path.isfile(shells_path):
+    errors.append(f"missing base-files shells: {shells_path}")
+else:
+    with open(shells_path, "r", encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    if "/bin/bash" not in [line.strip() for line in lines]:
+        lines.append("/bin/bash")
+        with open(shells_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+if errors:
+    for err in errors:
+        print(f"patch-default-settings: {err}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("patch-default-settings: root login shell is /bin/bash and /etc/shells lists it")
 PY

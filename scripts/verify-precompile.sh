@@ -1010,11 +1010,31 @@ if not os.path.isfile(router_defaults_path):
     err("repo overlay: files/etc/uci-defaults/99-router-defaults missing")
 else:
     rd = read_text(router_defaults_path)
-    for needle in ("openclash.config.small_flash_memory='0'",):
+    for needle in (
+        "openclash.config.small_flash_memory='0'",
+        "root:x:0:0:root:/root:/bin/ash",
+        "root:x:0:0:root:/root:/bin/bash",
+        "/bin/bash",
+    ):
         if needle not in rd:
             err(f"repo overlay: 99-router-defaults missing `{needle}`")
     if "momo.mixin.external_control_ui_path" in rd or "/rom/usr/share/momo/ui" in rd:
         err("repo overlay: 99-router-defaults still sets momo dashboard defaults; move them to zzz-dashboard-defaults")
+
+base_passwd_path = os.path.join(root, "package/base-files/files/etc/passwd")
+base_shells_path = os.path.join(root, "package/base-files/files/etc/shells")
+if not os.path.isfile(base_passwd_path):
+    err("base-files: package/base-files/files/etc/passwd missing")
+else:
+    bp = read_text(base_passwd_path)
+    if not re.search(r"^root:[^:]*:0:0:[^:]*:[^:]*:/bin/bash$", bp, re.M):
+        err("base-files passwd: root login shell is not /bin/bash (run patch-default-settings.sh)")
+    if re.search(r"^root:[^:]*:0:0:[^:]*:[^:]*:/bin/ash$", bp, re.M):
+        err("base-files passwd: old /bin/ash root login shell still present")
+if not os.path.isfile(base_shells_path):
+    err("base-files: package/base-files/files/etc/shells missing")
+elif "/bin/bash" not in [line.strip() for line in read_text(base_shells_path).splitlines()]:
+    err("base-files shells: /bin/bash missing (bash login shell would be rejected)")
 
 dashboard_defaults_path = os.path.join(files, "etc/uci-defaults/zzz-dashboard-defaults")
 if not os.path.isfile(dashboard_defaults_path):
