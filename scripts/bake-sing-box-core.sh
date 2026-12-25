@@ -314,37 +314,38 @@ gzip -t "$ARCHIVE"
 # Refuse path traversal, absolute paths, entries outside the expected release
 # directory, duplicates of the exact member, and any non-regular/non-directory
 # entry (symlinks, hardlinks, devices) before reading the member out.
-ENTRIES="$(tar -tzf "$ARCHIVE")"
-if [ -z "$ENTRIES" ]; then
+tar -tzf "$ARCHIVE" > "$TMP/entries.list"
+if [ ! -s "$TMP/entries.list" ]; then
 	echo "${LABEL}: sing-box archive is empty" >&2
 	exit 1
 fi
-if printf '%s\n' "$ENTRIES" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+if grep -Eq '(^/|(^|/)\.\.(/|$))' "$TMP/entries.list"; then
 	echo "${LABEL}: archive contains unsafe paths" >&2
 	exit 1
 fi
-if ! printf '%s\n' "$ENTRIES" | awk -v root="$EXPECTED_ROOT" '
+if ! awk -v root="$EXPECTED_ROOT" '
 	$0 == root || $0 == root "/" { next }
 	index($0, root "/") == 1 { next }
 	{ bad = 1; print }
 	END { exit bad ? 1 : 0 }
-' > "$TMP/unsafe-entries"; then
+' "$TMP/entries.list" > "$TMP/unsafe-entries"; then
 	echo "${LABEL}: archive contains entries outside ${EXPECTED_ROOT}/:" >&2
 	sed -n '1,10p' "$TMP/unsafe-entries" >&2
 	exit 1
 fi
-if ! tar -tvzf "$ARCHIVE" | awk '$1 !~ /^[-d]/ { bad = 1; print } END { exit bad ? 1 : 0 }' > "$TMP/bad-entries"; then
+tar -tvzf "$ARCHIVE" > "$TMP/entries.verbose"
+if ! awk '$1 !~ /^[-d]/ { bad = 1; print } END { exit bad ? 1 : 0 }' "$TMP/entries.verbose" > "$TMP/bad-entries"; then
 	echo "${LABEL}: refusing archive containing non-regular entries:" >&2
 	sed -n '1,10p' "$TMP/bad-entries" >&2
 	exit 1
 fi
 
-MEMBER_COUNT="$(printf '%s\n' "$ENTRIES" | awk -v m="$MEMBER" '$0 == m { n++ } END { print n + 0 }')"
+MEMBER_COUNT="$(awk -v m="$MEMBER" '$0 == m { n++ } END { print n + 0 }' "$TMP/entries.list")"
 if [ "$MEMBER_COUNT" -ne 1 ]; then
 	echo "${LABEL}: expected exactly one ${MEMBER} entry in archive, found ${MEMBER_COUNT}" >&2
 	exit 1
 fi
-MEMBER_MODE="$(tar -tvzf "$ARCHIVE" | awk -v m="$MEMBER" '$NF == m { print $1; exit }')"
+MEMBER_MODE="$(awk -v m="$MEMBER" '$NF == m { print $1; exit }' "$TMP/entries.verbose")"
 case "$MEMBER_MODE" in
 	-*) ;;
 	*) echo "${LABEL}: ${MEMBER} is not a regular file in archive (mode '${MEMBER_MODE}')" >&2; exit 1 ;;

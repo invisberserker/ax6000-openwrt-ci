@@ -23,7 +23,7 @@
 #   - settings.lua: drop the "Update Zashboard Version" row
 #
 # Dashboard updates are image rebuilds (the latest release is resolved and its
-# version/hash recorded in sources.lock). Revert this commit to restore upstream
+# version/hash recorded in sources.lock). Revert this patch to restore upstream
 # behaviour.
 #
 # Idempotent; fails fast if the feed files' structure changes.

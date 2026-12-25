@@ -619,10 +619,8 @@ else:
         "root/usr/share/rpcd/ucode/luci.momo",
         "root/usr/share/rpcd/acl.d/luci-app-momo.json",
     ]
-    luci_ok = True
     for rel in luci_required:
-        if not require_file(os.path.join(luci_app, rel), "momo"):
-            luci_ok = False
+        require_file(os.path.join(luci_app, rel), "momo")
 
     if momo_files_ok:
         mk = read_text(momo_mk)
@@ -819,7 +817,6 @@ else:
 
         # Only the expected files may know the dashboard UCI options; new
         # writers/paths are drift that could override our /rom UI.
-        writers = []
         for path in walk_files(momo_feed):
             rel = os.path.relpath(path, momo_feed).replace(os.sep, "/")
             text = read_text(path)
@@ -830,7 +827,6 @@ else:
                 )
             for lineno, line in enumerate(text.splitlines(), 1):
                 if re.search(r"uci\s+(?:-q\s+)?set\s+momo\.mixin\.external_control_ui_", line):
-                    writers.append((rel, lineno, line.strip()))
                     if rel != "momo/files/uci-defaults/migrate.sh":
                         err(
                             f"momo: unexpected UCI writer at {rel}:{lineno}: {line.strip()[:160]}"

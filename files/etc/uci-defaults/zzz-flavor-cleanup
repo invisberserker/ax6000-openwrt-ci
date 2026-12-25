@@ -1,0 +1,106 @@
+#!/bin/sh
+# Remove classic-flavor (luci-app-ssr-plus / Xray) leftovers after a
+# "Keep settings" sysupgrade to this Momo-flavor image.
+#
+# LEDE's base-files package keeps the whole /etc/config/ directory (its
+# directory conffile becomes /lib/upgrade/keep.d/base-files), so ssr-plus UCI
+# sections and files can survive the flash even though the package is gone.
+# /etc/ssrplus/ is kept by /lib/upgrade/keep.d/luci-app-ssr-plus, and
+# /etc/crontabs/ by /lib/upgrade/keep.d/busybox. The reverse image runs the
+# matching zzz-flavor-cleanup to remove Momo leftovers.
+#
+# Runs as zzz-* so all package uci-defaults (momo, luci-openclash,
+# luci-ssr-plus) have finished. Idempotent; never touches shared OpenClash,
+# network, wireless, LuCI or user DNS/DHCP settings (only reverts SSR-Plus's
+# own temporary markers).
+
+# Delete every anonymous ucitrack section of a given type. Returns 0 when at
+# least one section was removed.
+delete_anon_sections() {
+	_del_cfg="$1"
+	_del_type="$2"
+	_del_n=0
+	while [ "$_del_n" -lt 16 ] && uci -q show "$_del_cfg" 2>/dev/null | grep -qF "${_del_cfg}.@${_del_type}["; do
+		uci -q delete "${_del_cfg}.@${_del_type}[-1]" || break
+		_del_n=$((_del_n + 1))
+	done
+	[ "$_del_n" -gt 0 ]
+}
+
+# 1. Firewall include added by luci-ssr-plus; its runtime script lives in
+#    /var/etc (tmpfs) and is gone after the reboot.
+changed_firewall=0
+if uci -q get firewall.shadowsocksr >/dev/null 2>&1; then
+	uci -q delete firewall.shadowsocksr
+	changed_firewall=1
+fi
+
+# 2. Legacy ucitrack entry written by luci-ssr-plus (anonymous section).
+changed_ucitrack=0
+delete_anon_sections ucitrack shadowsocksr && changed_ucitrack=1
+
+# 3. dnsmasq options committed by ssr-plus while running. Current ssr-plus sets
+#    _ssrp_filter_aaaa only when IPv6 support was enabled; older versions used
+#    _unused_ssrp_changed/_orig_noresolv/_orig_server.
+changed_dhcp=0
+saved_aaaa="$(uci -q get dhcp.@dnsmasq[0]._ssrp_filter_aaaa 2>/dev/null)"
+if [ -n "$saved_aaaa" ]; then
+	if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null)" = "0" ]; then
+		uci -q set dhcp.@dnsmasq[0].filter_aaaa="$saved_aaaa"
+	fi
+	uci -q delete dhcp.@dnsmasq[0]._ssrp_filter_aaaa
+	changed_dhcp=1
+fi
+if [ "$(uci -q get dhcp.@dnsmasq[0]._unused_ssrp_changed 2>/dev/null)" = "1" ]; then
+	uci -q delete dhcp.@dnsmasq[0].noresolv
+	uci -q del_list "dhcp.@dnsmasq[0].server=127.0.0.1#5333"
+	if uci -q get dhcp.@dnsmasq[0]._orig_noresolv >/dev/null 2>&1; then
+		uci -q rename "dhcp.@dnsmasq[0]._orig_noresolv=noresolv"
+	fi
+	if uci -q get dhcp.@dnsmasq[0]._orig_server >/dev/null 2>&1; then
+		uci -q rename "dhcp.@dnsmasq[0]._orig_server=server"
+	fi
+	uci -q delete dhcp.@dnsmasq[0]._unused_ssrp_changed
+	changed_dhcp=1
+fi
+
+[ "$changed_firewall" = 1 ] && uci -q commit firewall
+[ "$changed_ucitrack" = 1 ] && uci -q commit ucitrack
+[ "$changed_dhcp" = 1 ] && uci -q commit dhcp
+
+# 4. ssr-plus cron jobs written into the preserved /etc/crontabs/root. Both
+#    ssr-plus cron forms redirect to /var/log/ssrplus.log.
+if [ -f /etc/crontabs/root ] && grep -q 'ssrplus\.log' /etc/crontabs/root; then
+	sed -i '/ssrplus\.log/d' /etc/crontabs/root
+fi
+
+# 5. Flavor-owned config and user data. /etc/ssrplus includes the default lists,
+#    user-edited lists and ssrplus-persist/ (saved nftables rules).
+rm -rf /etc/ssrplus
+rm -f /etc/config/shadowsocksr /etc/config/shadowsocksr_redirect /etc/config/shadowsocksr-opkg
+rm -f /etc/hotplug.d/iface/99-ssrplus-pppoe
+# ssr-rules persistence under /usr is normally not preserved (not in any keep
+# list); remove a copy if an overlay-preserving upgrade carried it over.
+rm -f /usr/share/nftables.d/ruleset-post/99-shadowsocksr.nft
+
+# 6. /etc/sysupgrade.conf is a base-files static conffile whose package checksum
+#    is the empty template; the repo overlay changes it, so the OLD image's
+#    copy is restored over this image's copy on every keep-settings upgrade.
+#    Drop any classic entries and make sure this flavor's data dirs are listed
+#    (also covered by /lib/upgrade/keep.d/momo and zzz-openclash-keep).
+if [ -f /etc/sysupgrade.conf ]; then
+	if grep -qE '^/etc/(ssrplus|shadowsocksr)/' /etc/sysupgrade.conf; then
+		sed -i -e '/^\/etc\/ssrplus\//d' -e '/^\/etc\/shadowsocksr\//d' /etc/sysupgrade.conf
+	fi
+	[ -s /etc/sysupgrade.conf ] && [ -n "$(tail -c 1 /etc/sysupgrade.conf 2>/dev/null)" ] && echo >> /etc/sysupgrade.conf
+	for line in \
+		/etc/openclash/config/ \
+		/etc/openclash/custom/ \
+		/etc/openclash/overwrite/ \
+		/etc/momo/profiles/ \
+		/etc/momo/subscriptions/; do
+		grep -qxF "$line" /etc/sysupgrade.conf || echo "$line" >> /etc/sysupgrade.conf
+	done
+fi
+
+exit 0

@@ -141,7 +141,7 @@ ahead of `v0.9.0`). Building the tag's source archive tracks the release itself.
    `metacubexd.pin`, `SAFE_PATHS`, the OpenClash init/core guard allowlist and
    `china_ip_route '1'` default, exact download-option set/URLs/prefixes, read-only guard
    placement, controller/guide/status/settings patches and `default_dashboard` writer
-   allowlist; `zzz-openclash-keep` data keep-list; momo Makefile/Makefile install
+   allowlist; `zzz-openclash-keep` data keep-list; momo Makefile install
    recipes, `mixin.uc` mappings (path, download URL, controller, secret),
    `core_only`/`-D $RUN_DIR`, patched `momo.conf`/`migrate.sh`, LuCI preset list and
    Update/Open Dashboard rpcd contract, `external_control_ui_*` writer allowlist; baked
@@ -343,10 +343,12 @@ For a `sing-box` TUN profile with only a whitelist of LAN devices routed:
 
 With **Keep settings**:
 
-- Preserved: `/etc/config/` (all configs), `/etc/shadow`, `/etc/passwd`, `/etc/group`,
-  `/etc/dropbear/`, OpenClash `config/`+`custom/`+`overwrite/` and Momo
-  `profiles/`+`subscriptions/` (see `files/etc/sysupgrade.conf` and
-  `/lib/upgrade/keep.d/momo`).
+- Preserved: `/etc/config/` (all configs), `/etc/crontabs/`, `/etc/shadow`,
+  `/etc/passwd`, `/etc/group`, `/etc/dropbear/`, `/etc/profile.d/`,
+  `/etc/sysupgrade.conf` (the old image's copy is restored over the new one),
+  OpenClash `config/`+`custom/`+`overwrite/` and Momo `profiles/`+`subscriptions/`
+  (see `files/etc/sysupgrade.conf`, `/lib/upgrade/keep.d/momo` and
+  `zzz-openclash-keep`).
 - Not preserved (from the new image): baked cores, geodata, dashboard files,
   `/etc/momo/run/`, `/etc/uci-defaults/`, and runtime `.apk` installs (APK DB comes from
   the new rootfs).
@@ -354,6 +356,56 @@ With **Keep settings**:
   removes stale `/etc/momo/run/ui`, and rewrites a preserved
   `openclash.config.default_dashboard=zashboard`/empty/unknown value to `metacubexd`.
 - The proxy mode is reset to Off by design.
+
+### Switching between Momo and Classic flavors
+
+The master (Momo) and `classic-flavor` (`luci-app-ssr-plus`/Xray) images share the LEDE
+base, OpenClash and the same UCI layout, so one can be flashed over the other with
+**Keep settings**. No manual cleanup is needed: the new image's
+`/etc/uci-defaults/zzz-flavor-cleanup` removes the other flavor's leftovers on first boot,
+after all package uci-defaults have run.
+
+**What survives a switch (both directions):**
+
+- `/etc/config/` in full (base-files keeps the directory), including network, wireless,
+  DHCP, firewall, LuCI, `proxy_switch`, `openclash`, `htpdate` and OpenClash's generated
+  sections. `/etc/sysupgrade.conf` is itself a base-files conffile, so the old image's copy
+  is restored; `zzz-flavor-cleanup` strips the other flavor's entries and ensures this
+  flavor's paths.
+- `/etc/shadow`, `/etc/passwd`, `/etc/group`, `/etc/dropbear/` (SSH keys),
+  `/etc/crontabs/` (cron jobs) and `/etc/openclash/{config,custom,overwrite}/`
+  (subscriptions, custom rules, overwrite files). OpenClash data is shared and stays
+  intact in both directions; downloaded providers, history and cache are not in the keep
+  list and are recreated/re-downloaded by OpenClash.
+- The proxy mode is reset to **Off** and both proxy init scripts are disabled
+  (`99-proxy-defaults`); re-select after boot as usual.
+
+**What `zzz-flavor-cleanup` prunes:**
+
+| Image | Removed on first boot (left over from the other flavor) |
+|---|---|
+| master (Momo) | `/etc/ssrplus/` (lists and `ssrplus-persist/`), `/etc/config/shadowsocksr{,_redirect,-opkg}`, `firewall.shadowsocksr`, stale `ucitrack` `shadowsocksr` entries, ssr-plus `dhcp` markers (`_ssrp_filter_aaaa`, legacy `_unused_ssrp_changed`/`_orig_*`), ssr-plus lines in `/etc/crontabs/root` (`ssrplus.log`), and defensively `99-ssrplus-pppoe` and `/usr/share/nftables.d/ruleset-post/99-shadowsocksr.nft` |
+| classic-flavor | `/etc/momo/` (profiles/subscriptions/run), `/etc/config/momo`, `firewall.momo`, `#momo` lines in `/etc/crontabs/root`, and defensively `/etc/config/sing-box`, `/etc/sing-box` and `99-momo` |
+
+Momo's `profiles/`+`subscriptions/` are kept by `/lib/upgrade/keep.d/momo` (mirrored in
+`files/etc/sysupgrade.conf`); `/etc/ssrplus/` is kept by
+`/lib/upgrade/keep.d/luci-app-ssr-plus`; `/etc/crontabs/` by busybox's
+`/lib/upgrade/keep.d/busybox`. Those keep lists are why the other flavor's data is in the
+backup at all; the new image prunes it after restore.
+
+**Switching back starts the other flavor fresh.** Cleanup deletes the other flavor's
+config/data rather than hiding it: master → classic → master gives a fresh `momo` config
+with no profiles/subscriptions; classic → master → classic gives fresh SSR-Plus defaults
+and an empty `/etc/ssrplus/`. Save Momo profiles/subscriptions or SSR-Plus nodes first if
+you want to restore them. Shared OpenClash data, network/Wi-Fi/DHCP/firewall/LuCI config
+and SSH keys are unaffected.
+
+**Before flashing:** prefer setting **Services → Proxy Switch → Off** first. If OpenClash
+was active during sysupgrade, `99-proxy-defaults` restores the dnsmasq redirect settings
+OpenClash saved in `/etc/config/openclash` (`redirect_dns=1` and `dnsmasq_*`) before
+disabling OpenClash, so DNS does not point at a stopped port; switching it Off first is
+still cleanest because OpenClash's own stop routine also clears runtime firewall/DNS
+state. SSR-Plus's dnsmasq markers are reverted by the Momo cleanup.
 
 Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
 
@@ -375,8 +427,9 @@ Overlay/UBI notes (128 MB NAND, 110 MiB custom-U-Boot UBI, ~106 MiB usable):
   `momo.mixin.cache_store_rdrc=0` for a smaller cache; keep `cache_store_fakeip=1` for
   fake-IP persistence.
 - OpenClash's init runs an unguarded `chown root:root` on the managed core path
-  (`$CLASH` symlink in raw upstream, `$meta_core_path` in the older vendor copy) on every
-  start; on squashfs that copies the whole baked core into the overlay on first start.
+  (`$CLASH` symlink in raw upstream, `$meta_core_path` in the newer coolsnowwolf/luci
+  vendor copy) on every start; on squashfs that copies the whole baked core into the
+  overlay on first start.
   `patch-openclash-init.sh` replaces that `chown` with a no-op (the core is root-owned in
   the image), so it stays in `/rom`. On an old image, switch the proxy Off, apply the
   patch, remove `/overlay/upper/etc/openclash/core/clash_meta` and reboot (or do a
@@ -411,7 +464,8 @@ apk list --installed nano    # apk info nano / apk del nano
 - No feed needed; missing dependencies fail fast, so pass dependency `.apk`s in the same
   transaction. Use `--allow-untrusted` only for a package you trust.
 - No “lost on reboot” warning on overlayfs; the install survives reboot but not
-  sysupgrade (only `/etc/config/`, keys and the keep list are restored).
+  sysupgrade (only `/etc/config/`, `/etc/crontabs/`, keys, flavor data and the keep
+  list are restored).
 - Packages/ABI are tied to the baked snapshot; `apk upgrade` after restoring a feed list
   is unsupported. Local `.apk`s built from the same lede tree/config are the reliable
   path.

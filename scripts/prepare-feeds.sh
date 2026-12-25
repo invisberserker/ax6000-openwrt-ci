@@ -37,7 +37,7 @@ if [ ! -f "$explicit/Makefile" ]; then
 	exit 1
 fi
 
-# 2. Remove the luci feed's duplicate copy (one-time migration cleanup).
+# 2. Remove the luci feed's duplicate copy (recreated by every `feeds update -a`).
 case "$duplicate" in
 	"$feeds"/luci/applications/luci-app-openclash) ;;
 	*)

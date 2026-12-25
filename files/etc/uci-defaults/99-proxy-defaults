@@ -14,4 +14,65 @@ uci -q commit momo
 /etc/init.d/openclash disable 2>/dev/null
 /etc/init.d/momo disable 2>/dev/null
 
+# If OpenClash was active when the keep-settings backup was taken, it committed
+# a dnsmasq redirect and saved the original values in openclash.config.dnsmasq_*.
+# This boot disables OpenClash, so restore those values instead of leaving
+# dnsmasq pointed at a stopped port (sysupgrade does not run init stop hooks).
+# Guarded by OpenClash's own markers; fresh boots and stopped-proxy upgrades
+# are no-ops.
+oc_restored=0
+oc_redirect="$(uci -q get openclash.config.redirect_dns 2>/dev/null)"
+if [ "$oc_redirect" = "1" ]; then
+	oc_dns_port="$(uci -q get openclash.config.dns_port 2>/dev/null)"
+	[ -n "$oc_dns_port" ] || oc_dns_port=7874
+	uci -q del_list "dhcp.@dnsmasq[0].server=127.0.0.1#$oc_dns_port"
+	for oc_server in $(uci -q get openclash.config.dnsmasq_server 2>/dev/null); do
+		uci -q add_list "dhcp.@dnsmasq[0].server=$oc_server"
+	done
+	oc_noresolv="$(uci -q get openclash.config.dnsmasq_noresolv 2>/dev/null)"
+	if [ "$oc_noresolv" = "0" ] || [ -z "$oc_noresolv" ]; then
+		uci -q set dhcp.@dnsmasq[0].noresolv=0
+		oc_resolv="$(uci -q get openclash.config.dnsmasq_resolvfile 2>/dev/null)"
+		if [ -n "$oc_resolv" ]; then
+			uci -q set dhcp.@dnsmasq[0].resolvfile="$oc_resolv"
+		elif [ -s /tmp/resolv.conf.d/resolv.conf.auto ]; then
+			uci -q set dhcp.@dnsmasq[0].resolvfile=/tmp/resolv.conf.d/resolv.conf.auto
+		else
+			uci -q set dhcp.@dnsmasq[0].resolvfile=/tmp/resolv.conf.auto
+		fi
+		uci -q set dhcp.@dnsmasq[0].localuse=1
+	fi
+	uci -q delete openclash.config.redirect_dns
+	uci -q delete openclash.config.dnsmasq_server
+	uci -q delete openclash.config.dnsmasq_noresolv
+	uci -q delete openclash.config.dnsmasq_resolvfile
+	oc_restored=1
+fi
+if [ "$(uci -q get openclash.config.cachesize_dns 2>/dev/null)" = "1" ]; then
+	oc_cachesize="$(uci -q get openclash.config.dnsmasq_cachesize 2>/dev/null)"
+	if [ -n "$oc_cachesize" ]; then
+		uci -q set "dhcp.@dnsmasq[0].cachesize=$oc_cachesize"
+	else
+		uci -q delete dhcp.@dnsmasq[0].cachesize
+	fi
+	uci -q delete openclash.config.cachesize_dns
+	uci -q delete openclash.config.dnsmasq_cachesize
+	oc_restored=1
+fi
+if [ "$(uci -q get openclash.config.filter_aaaa_dns 2>/dev/null)" = "1" ]; then
+	oc_filter_aaaa="$(uci -q get openclash.config.dnsmasq_filter_aaaa 2>/dev/null)"
+	if [ -n "$oc_filter_aaaa" ]; then
+		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=$oc_filter_aaaa"
+	else
+		uci -q delete dhcp.@dnsmasq[0].filter_aaaa
+	fi
+	uci -q delete openclash.config.filter_aaaa_dns
+	uci -q delete openclash.config.dnsmasq_filter_aaaa
+	oc_restored=1
+fi
+if [ "$oc_restored" = "1" ]; then
+	uci -q commit dhcp
+	uci -q commit openclash
+fi
+
 exit 0

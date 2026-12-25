@@ -26,7 +26,7 @@
 #
 # Usage:
 #   scripts/bake-momo-dashboard.sh [openwrt-tree] [version] [commit]
-#   YACD_META_VERSION=v0.9.0 YACD_META_COMMIT=<commit> scripts/bake-momo-dashboard.sh [openwrt-tree]
+#   YACD_META_VERSION=<tag> YACD_META_COMMIT=<commit> scripts/bake-momo-dashboard.sh [openwrt-tree]
 #
 # With no version/commit, the latest release tag and its commit are resolved
 # at build time. The matching Bun binary is downloaded automatically if the
@@ -74,7 +74,7 @@ fi
 
 case "$VERSION" in
 	v[0-9]*) ;;
-	*) echo "bake-momo-dashboard: Yacd-meta version must be a release tag like v0.9.0, got '$VERSION'" >&2; exit 1 ;;
+	*) echo "bake-momo-dashboard: Yacd-meta version must be a release tag like vX.Y.Z, got '$VERSION'" >&2; exit 1 ;;
 esac
 if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9][0-9A-Za-z._-]*$'; then
 	echo "bake-momo-dashboard: unsafe Yacd-meta version '$VERSION'" >&2
@@ -106,7 +106,7 @@ SHA256="$(sha256sum "$TMP/yacd-meta-src.zip" | awk '{print $1}')"
 
 unzip -q "$TMP/yacd-meta-src.zip" -d "$TMP/unpack"
 
-if find "$TMP/unpack" -type l | grep -q .; then
+if [ -n "$(find "$TMP/unpack" -type l -print -quit)" ]; then
 	echo "bake-momo-dashboard: refusing source archive containing symlinks" >&2
 	exit 1
 fi
@@ -166,7 +166,7 @@ if [ -z "$BUN_BIN" ]; then
 	echo "bake-momo-dashboard: downloading bun ${bun_required} (${bun_arch})"
 	curl --retry 5 --retry-delay 5 -fsSL -o "$TMP/bun.zip" "$bun_url"
 	unzip -q "$TMP/bun.zip" -d "$TMP/bun"
-	BUN_BIN="$(find "$TMP/bun" -type f -name bun | head -n 1)"
+	BUN_BIN="$(find "$TMP/bun" -type f -name bun -print -quit)"
 	[ -n "$BUN_BIN" ] || { echo "bake-momo-dashboard: bun archive has no bun binary" >&2; exit 1; }
 	chmod +x "$BUN_BIN"
 	if [ "$("$BUN_BIN" --version)" != "$bun_required" ]; then
