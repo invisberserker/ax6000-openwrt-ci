@@ -40,7 +40,7 @@ accident:
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
-| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 55 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
+| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 60 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
 
 Opinionated defaults (hostname, SSID, timezone, LAN subnet, initial root
 password) are seeded by `scripts/patch-default-settings.sh`. They are a matter
@@ -322,7 +322,7 @@ the `classic-flavor` branch):
 
 ```yaml
 env:
-  MIHOMO_VERSION: v1.19.35
+  MIHOMO_VERSION: v1.19.36
   MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
 ```
 
@@ -364,15 +364,15 @@ Overlay notes:
   served read-only from `/rom`; Update Dashboard fails read-only and adds
   nothing to the overlay.
 - OpenClash's init unconditionally `chown`s the baked core. On squashfs that
-  makes overlayfs copy the whole 54.7 MiB core into the overlay on the first
-  start (UBIFS compresses it to ~20-28 MiB, most of the volume).
+  makes overlayfs copy the whole 60.2 MiB core into the overlay on the first
+  start (UBIFS compresses it to ~22-31 MiB, most of the volume).
   `scripts/patch-openclash-init.sh` replaces the chown with a no-op at build
   time (the core is root-owned in the squashfs), so the core stays in `/rom`;
   an image without the patch fills the overlay on the first proxy start.
 - OpenClash's first-boot script writes `/lib/upgrade/keep.d/luci-app-openclash`
   with the **whole** `/etc/openclash/` directory. On an older image a
-  keep-settings upgrade would therefore back up and restore the 55 MiB core +
-  geodata: a ~25–30 MiB archive whose extracted 65 MiB tree fills most of the
+  keep-settings upgrade would therefore back up and restore the 60 MiB core +
+  geodata: a ~27–32 MiB archive whose extracted 70 MiB tree fills most of the
   ~48 MiB overlay (UBIFS compresses it, but it still wastes the volume and can
   fail if compression goes badly).
   `files/etc/uci-defaults/zzz-openclash-keep` overrides that file with only

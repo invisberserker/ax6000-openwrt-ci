@@ -578,7 +578,7 @@ else:
         if needle not in ks:
             err(
                 f"repo overlay: zzz-openclash-keep missing `{needle}` "
-                "(keep-settings would back up the 55 MiB core/geodata)"
+                "(keep-settings would back up the 60 MiB core/geodata)"
             )
     if re.search(r'(?m)^/etc/openclash/\s*$', ks):
         err("repo overlay: zzz-openclash-keep keeps all of /etc/openclash/ (includes the baked core/geodata)")
