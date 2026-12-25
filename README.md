@@ -16,10 +16,10 @@ Two proxy stacks are baked in, but **neither starts until you pick one**:
 - **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
-`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, `bash` (kept explicitly
-for SSH/agent debugging even though OpenClash no longer depends on it), the upstream
-LuCI default themes (Design, with Bootstrap), and an English-only LuCI UI. The
-Proxy Switch page and its helper are in `files/`.
+`wpad-basic-mbedtls`, PPPoE, htpdate (no RTC), zram-swap, `bash` (root's login
+shell, kept explicitly for SSH/agent debugging even though OpenClash no longer depends
+on it), the upstream LuCI default themes (Design, with Bootstrap), and an English-only
+LuCI UI. The Proxy Switch page and its helper are in `files/`.
 
 ## Design decisions
 
@@ -38,7 +38,7 @@ accident:
 | Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
 | **Cores and dashboard resolved at build time, baked read-only** | Each build resolves the latest stable mihomo release, checks the arm64 asset size/digest/ELF and records version/hashes in `mihomo.pin` and `sources.lock`; it also resolves the latest MetaCubeXD release, checks its identity/`appVersion` and records `metacubexd.pin`. Both are served read-only from `/rom`; Update Dashboard cannot write there, and zashboard is archived and no longer baked. |
 | **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard and dashboard/contracts wiring. |
-| **`bash` explicitly baked** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps a familiar shell for SSH/agent debugging and bash-specific commands; `verify-config.sh`/`verify-manifest.sh` enforce its presence. |
+| **`bash` explicitly baked (root login shell)** | OpenClash upstream dropped its `+bash` dependency when its scripts moved to `/bin/sh`, which would silently remove bash from the image. `CONFIG_PACKAGE_bash=y` keeps bash for SSH/agent debugging and bash-specific commands, and root's login shell is `/bin/bash` (fresh images via base-files `passwd`; `99-router-defaults` normalizes the old `/bin/ash` entry on keep-settings upgrades). `/bin/sh` and `/bin/ash` stay busybox ash, so init/sysupgrade/post-install scripts using shebangs are unaffected; `verify-config.sh`/`verify-manifest.sh` enforce the package, login shell and `/etc/shells`. |
 | **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh` and `patch-*` scripts fail on missing anchors/defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` checks the OpenClash dashboard/init/keep/core-pin contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
@@ -365,6 +365,12 @@ With **Keep settings**:
   rootfs and is replaced, while only the keep lists (configs, keys, cron,
   flavor data and the listed OpenClash data) survive.
 - The proxy mode is reset to Off by design.
+- Root's login shell is `/bin/bash`; `/bin/sh`/`/bin/ash` remain busybox ash, so init,
+  sysupgrade and package post-install scripts (which run via their shebangs) are
+  unaffected. Fresh images ship the bash root entry in base-files `/etc/passwd`;
+  `99-router-defaults` rewrites the old `/bin/ash` root entry from a preserved
+  `/etc/passwd` and ensures `/bin/bash` is in `/etc/shells`, leaving a deliberately
+  changed shell alone.
 
 ### Switching between Momo and Classic flavors
 

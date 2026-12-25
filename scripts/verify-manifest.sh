@@ -283,6 +283,18 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		echo "verify-manifest: 99-router-defaults lost the OpenClash small_flash_memory=0 guard" >&2
 		fail=1
 	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F 'root:x:0:0:root:/root:/bin/ash' >/dev/null; then
+		echo "verify-manifest: 99-router-defaults lost the root-login-shell normalization" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/passwd 2>/dev/null | grep -E '^root:[^:]*:0:0:[^:]*:[^:]*:/bin/bash$' >/dev/null; then
+		echo "verify-manifest: root login shell in /etc/passwd is not /bin/bash" >&2
+		fail=1
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/shells 2>/dev/null | grep -x '/bin/bash' >/dev/null; then
+		echo "verify-manifest: /etc/shells does not list /bin/bash" >&2
+		fail=1
+	fi
 	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-zz-immutable-apk 2>/dev/null | grep -F '/etc/apk/repositories.d/distfeeds.list' >/dev/null; then
 		echo "verify-manifest: 99-zz-immutable-apk feed-clear script missing from squashfs" >&2
 		fail=1
