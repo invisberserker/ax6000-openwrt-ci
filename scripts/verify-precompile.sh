@@ -14,18 +14,33 @@ set -euo pipefail
 ROOT="${1:-.}"
 FEEDS="$ROOT/feeds"
 FILES="$ROOT/files"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+GUARD_CHECK="$SCRIPT_DIR/check-openclash-guard.py"
 [ -d "$FEEDS" ] || { echo "verify-precompile: $FEEDS not found (run after feeds install)" >&2; exit 1; }
 [ -d "$FILES" ] || { echo "verify-precompile: $FILES not found (run after repository overlay)" >&2; exit 1; }
+[ -f "$GUARD_CHECK" ] || { echo "verify-precompile: missing helper $GUARD_CHECK" >&2; exit 1; }
 
-python3 - "$ROOT" <<'PY'
+python3 - "$ROOT" "$GUARD_CHECK" <<'PY'
+import importlib.util
+import hashlib
 import os
 import re
+import stat
+import struct
 import sys
+
+sys.dont_write_bytecode = True
 
 root = os.path.abspath(sys.argv[1])
 feeds = os.path.join(root, "feeds")
 files = os.path.join(root, "files")
 errors = []
+
+_guard_spec = importlib.util.spec_from_file_location("openclash_guard", sys.argv[2])
+if _guard_spec is None or _guard_spec.loader is None:
+    raise SystemExit(f"verify-precompile: cannot load helper {sys.argv[2]}")
+guard = importlib.util.module_from_spec(_guard_spec)
+_guard_spec.loader.exec_module(guard)
 
 # Expected upstream/contract values. When an upstream release legitimately
 # changes one of these, update the value deliberately (and re-check the patch
@@ -139,6 +154,95 @@ def read_pin(path):
             key, value = line.split("=", 1)
             data[key.strip()] = value.strip()
     return data
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def core_has_pt_interp(path):
+    """True when an ELF64 LE binary has a PT_INTERP program header (dynamic)."""
+    with open(path, "rb") as fh:
+        header = fh.read(64)
+        if len(header) < 64:
+            return True
+        phoff = struct.unpack_from("<Q", header, 32)[0]
+        phentsize = struct.unpack_from("<H", header, 54)[0]
+        phnum = struct.unpack_from("<H", header, 56)[0]
+        if phentsize < 4:
+            return True
+        for i in range(phnum):
+            fh.seek(phoff + i * phentsize)
+            entry = fh.read(4)
+            if len(entry) == 4 and struct.unpack("<I", entry)[0] == 3:
+                return True
+    return False
+
+
+def check_staged_core(name, pin_name, core_rel, version_pattern, expected_url, static=False):
+    """Validate a core pin file and the staged binary against it."""
+    pin_path = os.path.join(root, pin_name)
+    pin = read_pin(pin_path)
+    if not pin:
+        err(f"{name}: pin file missing: {pin_name} (run the bake step)")
+        return
+    ver = pin.get("version", "")
+    archive_sha = pin.get("sha256", "")
+    binary_sha = pin.get("binary_sha256", "")
+    url = pin.get("url", "")
+    if not re.fullmatch(version_pattern, ver):
+        err(f"{pin_name}: invalid version {ver!r}")
+    if not re.fullmatch(r"[0-9a-f]{64}", archive_sha):
+        err(f"{pin_name}: invalid archive sha256 {archive_sha!r}")
+    if not re.fullmatch(r"[0-9a-f]{64}", binary_sha):
+        err(f"{pin_name}: invalid binary_sha256 {binary_sha!r}")
+    if ver:
+        want_url = expected_url(ver)
+        if url != want_url:
+            err(f"{pin_name}: unexpected url {url!r} (want {want_url!r})")
+    core_path = os.path.join(files, core_rel)
+    if os.path.islink(core_path) or not os.path.isfile(core_path):
+        err(f"{name}: baked core missing or not a regular file: files/{core_rel} (run the bake step)")
+        return
+    core_stat = os.lstat(core_path)
+    core_size = core_stat.st_size
+    core_mode = stat.S_IMODE(core_stat.st_mode)
+    with open(core_path, "rb") as fh:
+        header = fh.read(64)
+    if not stat.S_ISREG(core_stat.st_mode):
+        err(f"{name}: baked core is not a regular file")
+    elif core_size < 1_000_000:
+        err(f"{name}: baked core is unexpectedly small: {core_size} bytes")
+    elif len(header) < 64 or header[:4] != b"\x7fELF":
+        err(f"{name}: baked core is not an ELF binary")
+    elif header[4] != 2 or header[5] != 1:
+        err(f"{name}: baked core is not a 64-bit little-endian ELF")
+    elif struct.unpack_from("<H", header, 16)[0] != 2:
+        err(f"{name}: baked core is not an executable ELF (want ET_EXEC)")
+    elif struct.unpack_from("<H", header, 18)[0] != 183:
+        err(f"{name}: baked core is not an ARM aarch64 ELF")
+    elif core_mode != 0o755:
+        err(f"{name}: baked core mode is {core_mode:04o} (want 0755)")
+    elif core_stat.st_uid != os.geteuid() or core_stat.st_gid != os.getegid():
+        err(
+            f"{name}: staged core owner is {core_stat.st_uid}:{core_stat.st_gid} "
+            f"(want build user {os.geteuid()}:{os.getegid()})"
+        )
+    else:
+        actual_sha = sha256_file(core_path)
+        if binary_sha and actual_sha != binary_sha:
+            err(f"{name}: staged core sha256 {actual_sha} != {pin_name} binary_sha256 {binary_sha}")
+        elif static and core_has_pt_interp(core_path):
+            err(f"{name}: baked core is dynamically linked (has PT_INTERP; want static)")
+        else:
+            print(
+                f"verify-precompile: baked {name} core OK ({core_size} bytes, ELF, "
+                f"mode 0755, pin {ver}, sha256 {actual_sha})"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -272,19 +376,14 @@ else:
             err("OpenClash init: SAFE_PATHS does not include /rom/usr/share/openclash (mihomo will reject the /rom external-ui path)")
         if "SAFE_PATHS=/usr/share/openclash:/etc/ssl" in init:
             err("OpenClash init: unpatched SAFE_PATHS still present")
-        if "core is root-owned in squashfs" not in init:
-            err(
-                "OpenClash init: missing `core is root-owned in squashfs` "
-                "(run patch-openclash-init.sh; without the no-op chown the baked core copies into the overlay)"
-            )
-        if re.search(
-            r'(?m)^   (?:chown|[^ \n].* )?chown root:root "\$(?:CLASH|meta_core_path)"[ \t]*$',
-            init,
-        ):
-            err(
-                "OpenClash init: unguarded `chown root:root` on the core is still present; "
-                "run patch-openclash-init.sh"
-            )
+        # Exact guard allowlist: accepts only the known legacy ($CLASH) or new
+        # ($meta_core_path) guarded blocks plus the patched no-op marker;
+        # rejects weakened guards, unguarded chmod/chown, alternate syntax,
+        # extra core writes and path/fallback drift.
+        init_guard_errors = guard.check_init_text(init, "OpenClash init")
+        errors.extend(init_guard_errors)
+        if not init_guard_errors:
+            print(f"verify-precompile: OpenClash init guard OK ({guard.describe_init_text(init)})")
 
         dl_path = os.path.join(oc_pkg, "root/usr/share/openclash/openclash_download_dashboard.sh")
         dl = read_text(dl_path)
@@ -367,6 +466,12 @@ else:
                     f"OpenClash package config {opt}={vals[0]!r} (expected {expected!r}); "
                     "upstream default changed, review dashboard/migration"
                 )
+        # coolsnowwolf default preserved after migrating to upstream master:
+        # exactly one `option china_ip_route '1'` under `config openclash 'config'`.
+        cfg_guard_errors = guard.check_config_text(cfg, "OpenClash package config")
+        errors.extend(cfg_guard_errors)
+        if not cfg_guard_errors:
+            print("verify-precompile: OpenClash package config china_ip_route '1' OK")
 
         # Only the expected shell updater and external-ui setter may exist.
         dash_sh = [
@@ -527,22 +632,18 @@ else:
                 f"{fonts} font files, {total} files, {os.path.getsize(mc_index)}-byte index)"
             )
 
-# Baked mihomo core (staged in files/ by the workflow before this check).
-core_path = os.path.join(files, "etc/openclash/core/clash_meta")
-if not os.path.isfile(core_path):
-    err("baked mihomo core missing: files/etc/openclash/core/clash_meta (run the Bake mihomo step)")
-else:
-    core_size = os.path.getsize(core_path)
-    with open(core_path, "rb") as fh:
-        magic = fh.read(4)
-    if core_size < 1_000_000:
-        err(f"baked mihomo core is unexpectedly small: {core_size} bytes")
-    elif magic != b"\x7fELF":
-        err("baked mihomo core is not an ELF binary")
-    elif not os.access(core_path, os.X_OK):
-        err("baked mihomo core is not executable (want 0755)")
-    else:
-        print(f"verify-precompile: baked mihomo core OK ({core_size} bytes, executable ELF)")
+# Baked mihomo core: staged in files/ by bake-mihomo-core.sh before this check.
+# The staged file is runner-owned at this point (the squashfs becomes
+# root:root under fakeroot), so exact ownership is asserted by verify-manifest
+# while this gate checks pin fields, regular file, size, exact 0755 mode,
+# AArch64/static ELF and the uncompressed binary SHA256 recorded in the pin.
+check_staged_core(
+    "mihomo",
+    "mihomo.pin",
+    "etc/openclash/core/clash_meta",
+    r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
+    lambda ver: f"https://github.com/MetaCubeX/mihomo/releases/download/{ver}/mihomo-linux-arm64-{ver}.gz",
+)
 
 router_defaults_path = os.path.join(files, "etc/uci-defaults/99-router-defaults")
 if not os.path.isfile(router_defaults_path):
@@ -584,7 +685,7 @@ else:
         if needle not in ks:
             err(
                 f"repo overlay: zzz-openclash-keep missing `{needle}` "
-                "(keep-settings would back up the 60 MiB core/geodata)"
+                "(keep-settings would back up the baked core/geodata)"
             )
     if re.search(r'(?m)^/etc/openclash/\s*$', ks):
         err("repo overlay: zzz-openclash-keep keeps all of /etc/openclash/ (includes the baked core/geodata)")

@@ -2,11 +2,11 @@
 # Remove OpenClash's unguarded chown of the managed core.
 #
 # The core is baked into the squashfs read-only. At startup OpenClash's init
-# runs `chown root:root` on the managed core path (`$meta_core_path`; older feed
-# revisions did it through the `$CLASH` symlink). On squashfs chown triggers
-# overlayfs copy-up of the whole 60.2 MiB file before applying the metadata
-# change, even when the owner is already root:root. UBIFS compresses that to
-# roughly 22-31 MiB, which is most of the ~48 MiB overlay.
+# runs `chown root:root` on the managed core path (`$CLASH` in raw upstream,
+# `$meta_core_path` in the older vendor copy). On squashfs chown triggers
+# overlayfs copy-up of the whole multi-ten-MiB core before applying the metadata
+# change, even when the owner is already root:root; UBIFS compresses that to a
+# large fraction of the ~48 MiB overlay.
 #
 # Replace the unguarded chown with a no-op instead of guarding it with stat:
 # busybox stat is not guaranteed to be enabled in an OpenWrt image and its -L

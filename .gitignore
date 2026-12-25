@@ -9,5 +9,9 @@ logs_*/
 
 *.env
 
+# Python bytecode caches from local verifier/helper runs
+__pycache__/
+*.pyc
+
 # macOS metadata
 .DS_Store

@@ -7,8 +7,11 @@ set -euo pipefail
 DIR="${1:-bin/targets/mediatek/filogic}"
 MAX_IMAGE_BYTES="${MAX_IMAGE_BYTES:-85000000}" # ~81.1 MiB ceiling (leaves >= ~25 MiB raw UBI overlay on 110 MiB UBI)
 UBI_USABLE_BYTES="${UBI_USABLE_BYTES:-111149056}" # 106 MiB typical usable UBI volume space on 110 MiB custom U-Boot layout
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+GUARD_CHECK="$SCRIPT_DIR/check-openclash-guard.py"
 
 [ -d "$DIR" ] || { echo "verify-manifest: missing $DIR" >&2; exit 1; }
+[ -f "$GUARD_CHECK" ] || { echo "verify-manifest: missing helper $GUARD_CHECK" >&2; exit 1; }
 
 MANIFEST="$(find "$DIR" -maxdepth 1 -name '*.manifest' -type f | head -n1 || true)"
 [ -n "$MANIFEST" ] || { echo "verify-manifest: no *.manifest in $DIR" >&2; exit 1; }
@@ -248,6 +251,34 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 		fi
 	fi
 
+	# Exact OpenClash core layout + init guard + china_ip_route default.
+	# Only /etc/openclash/core/clash_meta (0755 root:root, regular file) may
+	# exist under /etc/openclash/core, and no /etc/openclash/clash entry may
+	# be baked (the init creates the symlink at runtime).
+	if ! python3 "$GUARD_CHECK" check-core-list "$SQFS_LIST" --label "verify-manifest: OpenClash core layout"; then
+		fail=1
+	fi
+	OC_INIT="$TMP_DIR/openclash.init"
+	OC_CONFIG="$TMP_DIR/openclash.config"
+	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash > "$OC_INIT" 2>/dev/null; then
+		echo "verify-manifest: missing OpenClash init /etc/init.d/openclash in squashfs" >&2
+		fail=1
+	else
+		if ! grep -F 'SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl' "$OC_INIT" >/dev/null; then
+			echo "verify-manifest: OpenClash init lacks /rom/usr/share/openclash in SAFE_PATHS" >&2
+			fail=1
+		fi
+		if ! python3 "$GUARD_CHECK" check-init "$OC_INIT" --label "verify-manifest: OpenClash init"; then
+			fail=1
+		fi
+	fi
+	if ! unsquashfs -cat "$ROOT_IMG" etc/config/openclash > "$OC_CONFIG" 2>/dev/null; then
+		echo "verify-manifest: missing OpenClash config /etc/config/openclash in squashfs" >&2
+		fail=1
+	elif ! python3 "$GUARD_CHECK" check-config "$OC_CONFIG" --label "verify-manifest: OpenClash package config"; then
+		fail=1
+	fi
+
 	if ! unsquashfs -cat "$ROOT_IMG" etc/uci-defaults/99-router-defaults 2>/dev/null | grep -F "openclash.config.small_flash_memory='0'" >/dev/null; then
 		echo "verify-manifest: 99-router-defaults lost the OpenClash small_flash_memory=0 guard" >&2
 		fail=1
@@ -305,18 +336,6 @@ if [ -n "$ROOT_ENTRY" ] && command -v unsquashfs >/dev/null 2>&1; then
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/yml_change.sh 2>/dev/null | grep -F "Value['external-ui'] = '/rom/usr/share/openclash/ui'" >/dev/null; then
 		echo "verify-manifest: OpenClash yml_change.sh does not serve external-ui from /rom" >&2
-		fail=1
-	fi
-	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'SAFE_PATHS=/usr/share/openclash:/rom/usr/share/openclash:/etc/ssl' >/dev/null; then
-		echo "verify-manifest: OpenClash init lacks /rom/usr/share/openclash in SAFE_PATHS" >&2
-		fail=1
-	fi
-	if ! unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -F 'core is root-owned in squashfs' >/dev/null; then
-		echo "verify-manifest: OpenClash init is not patched (core chown no-op missing)" >&2
-		fail=1
-	fi
-	if unsquashfs -cat "$ROOT_IMG" etc/init.d/openclash 2>/dev/null | grep -E '^   (chown|[^ ].* )?chown root:root "\$(CLASH|meta_core_path)"[[:space:]]*$' >/dev/null; then
-		echo "verify-manifest: OpenClash init still has an unguarded core chown" >&2
 		fail=1
 	fi
 	if ! unsquashfs -cat "$ROOT_IMG" usr/share/openclash/openclash_download_dashboard.sh 2>/dev/null | grep -F 'baked dashboards: read-only /rom' >/dev/null; then

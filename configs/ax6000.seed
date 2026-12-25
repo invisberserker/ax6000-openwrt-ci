@@ -59,7 +59,8 @@ CONFIG_PACKAGE_luci-app-ssr-plus_Nftables_Transparent_Proxy=y
 # CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_MosDNS is not set
 # CONFIG_PACKAGE_luci-app-ssr-plus_Iptables_Transparent_Proxy is not set
 
-# OpenClash from the luci feed; mihomo is baked by the workflow.
+# OpenClash from the explicit upstream openclash feed; mihomo and the latest
+# stable MetaCubeXD dashboard are baked by the workflow.
 CONFIG_PACKAGE_luci-app-openclash=y
 
 # --- DNS: dnsmasq-full ---------------------------------------------------------

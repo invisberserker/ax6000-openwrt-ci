@@ -1,8 +1,8 @@
 #!/bin/sh
 # Keep only real OpenClash user data across "Keep settings" sysupgrades.
 # OpenClash's own uci-defaults keeps all of /etc/openclash/, but the baked core
-# (~60 MiB) and geodata belong to the new image; backing them up adds a
-# ~27-32 MiB archive and its restore fills most of the ~48 MiB overlay. Runs
+# and geodata belong to the new image; backing them up adds a large archive whose
+# restore fills most of the ~48 MiB overlay. Runs
 # after luci-openclash and overrides that list; keep it in sync with
 # files/etc/sysupgrade.conf.
 mkdir -p /lib/upgrade/keep.d

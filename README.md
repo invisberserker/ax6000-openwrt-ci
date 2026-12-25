@@ -12,7 +12,7 @@ not install at runtime.
 
 Two proxy stacks are baked in, but **neither starts until you pick one**:
 
-- **OpenClash + mihomo** (pinned core and latest-release MetaCubeXD dashboard, see [Proxy](#proxy))
+- **OpenClash + mihomo** (latest stable mihomo core and latest-release MetaCubeXD dashboard, both resolved at build time; explicit upstream OpenClash feed, see [Proxy](#proxy))
 - **luci-app-ssr-plus + Xray** (VLESS/REALITY etc.)
 
 Also baked in: `dnsmasq-full` (nftset/ipset, required by both proxies),
@@ -35,12 +35,13 @@ accident:
 | `firewall.@defaults[0].tcpcca='bbr'` | lede's firewall4 patch re-applies `tcpcca` on every firewall start and ships `cubic`, which would silently override BBR at boot. |
 | APK pinned explicitly (`CONFIG_USE_APK=y`, `apk-openssl`) | LEDE switched its default to APK in December 2026; pinning keeps the build on APK and opkg out even if the upstream default changes again. |
 | Remote APK feeds disabled | Runtime packages can mismatch this kernel/ABI; the image is treated as immutable. Rebuild instead. |
-| **OpenClash dashboard resolved at build time, baked read-only** | OpenClash's feed source tree bundles year-old UI snapshots. Each build resolves the latest MetaCubeXD release, records version/SHA256 in `sources.lock`, bakes it at `/usr/share/openclash/ui/metacubexd`, and serves it from `/rom`; zashboard is archived and no longer baked. Update Dashboard cannot write `/rom`, so it cannot copy a second UI into the overlay. |
-| **Upstream drift fails CI before compile** | Feeds track branches. `patch-*` scripts fail on missing anchors; `verify-precompile.sh` checks the OpenClash dashboard/init/keep contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
+| **Cores and dashboard resolved at build time, baked read-only** | Each build resolves the latest stable mihomo release, checks the arm64 asset size/digest/ELF and records version/hashes in `mihomo.pin` and `sources.lock`; it also resolves the latest MetaCubeXD release, checks its identity/`appVersion` and records `metacubexd.pin`. Both are served read-only from `/rom`; Update Dashboard cannot write there, and zashboard is archived and no longer baked. |
+| **OpenClash from the explicit upstream feed** | OpenClash is built from `vernesong/OpenClash` `master` instead of the coolsnowwolf/luci vendored copy. `scripts/prepare-feeds.sh` strips the luci duplicate after `feeds update -a`; `scripts/patch-openclash-defaults.sh` keeps `china_ip_route '1'`, and the patches/verifiers enforce the OpenClash init guard, dashboard and version contracts. |
+| **Upstream drift fails CI before compile** | Feeds track branches. `prepare-feeds.sh` and `patch-*` scripts fail on missing anchors/defaults; the bake scripts fail on unstable tags, asset/digest mismatches or unsafe/bad binaries; `verify-precompile.sh` checks the OpenClash dashboard/init/keep/core-pin contracts before `make download`; `verify-manifest.sh` checks the built squashfs. A changed upstream assumption is a red run, not a broken flash. |
 | LuCI theme follows upstream defaults (Design, with Bootstrap) | Theme is not a functional or size requirement (the Design + config set is ~75 KiB smaller packaged than Argon, ~40 KiB larger installed). Upstream actively maintains Design and Argon is stale, and opting out of Design kept breaking when new Design defaults were added upstream. |
 | LuCI kept English-only (no `luci-i18n-*` catalogs) | No translation requirement; `default-settings` otherwise selects `LUCI_LANG_zh_Hans` and auto-pulls zh-cn packs for every selected app (the theme switch added `luci-i18n-design-config-zh-cn` that way). `patch-default-settings.sh` drops the language deps, first boot pins `lang=en` and clears stale language entries, and the verifiers reject language catalogs and translation packages. |
 | Proxy mode resets to **Off** on every new rootfs | Prevents a stale proxy from starting behind a firewall/DNS state that no longer matches. Re-select after an upgrade. |
-| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The 60 MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
+| “Keep settings” preserves `/etc/config/`, not the baked OpenClash data | The multi-ten-MiB core and geodata come from the new image; backing them up bloats the overlay and can fail the restore. |
 
 Opinionated defaults (hostname, SSID, timezone, LAN subnet, initial root
 password) are seeded by `scripts/patch-default-settings.sh`. They are a matter
@@ -75,10 +76,12 @@ workflow**.
   workflow from”. Its guard rejects `master` and other trees before any build step.
 - The workflow verifies the host toolchain non-interactively, applies the
   patches in `scripts/` (lede host-tools ordering race, first-boot defaults and
-  English-only LuCI, OpenClash core-chown and dashboard/read-only guards), bakes
-  the pinned mihomo core and the latest MetaCubeXD dashboard, runs
+  English-only LuCI, OpenClash core-chown/defaults and dashboard/read-only
+  guards), resolves and bakes the latest stable mihomo core and latest
+  MetaCubeXD dashboard, runs
   `scripts/verify-precompile.sh` before `make download`, records the exact
-  lede/feed/repo/mihomo and MetaCubeXD revisions in `sources.lock`, and fails on
+  lede/feed/repo commits and resolved mihomo/MetaCubeXD versions, hashes and
+  URLs in `sources.lock`, and fails on
   a missing/forbidden package, pre-compile contract drift, over-size image/UBI
   headroom, missing or misowned core/dashboard, feed-clear/keep guard drift,
   English-only regression, or mismatched sysupgrade `BOARD`.
@@ -87,14 +90,26 @@ workflow**.
 - On failure, the `ax6000-classic-build-logs-<run>-<attempt>` artifact carries
   available logs; early failures before `build.log` exists still upload
   `logs/diagnostics.txt` with repo/lede/feed revisions, copies of the upstream
-  OpenClash init/Makefile/scripts, and any patch-step logs captured before the
-  failure.
+  OpenClash init/Makefile/scripts, resolved pin files, and any patch/bake-step
+  logs captured before the failure.
 - Release tags and titles use the build date:
   `classic-build-<date>-<run>-<attempt>` / `AX6000 Classic firmware <date> <run>`;
   the sysupgrade image is stamped the same way,
   `...-sysupgrade-<date>.bin`. The workflow records the date once before
   compiling, so tag, title, image name and `SHA256SUMS` always agree.
 - Artifacts are named `ax6000-classic-firmware-<run>-<attempt>`.
+
+### Cores at build time
+
+There is no core pin to maintain by hand. Each build resolves the latest stable
+[mihomo](https://github.com/MetaCubeX/mihomo) GitHub release, downloads the arm64 asset,
+verifies its size/digest when GitHub provides them, checks that it is an arm64 ELF, and
+bakes it uncompressed at `files/etc/openclash/core/clash_meta`. `mihomo.pin` records the
+resolved tag, archive SHA256, uncompressed binary SHA256 and URL in `sources.lock`, and the
+release notes show the resolved version. Drafts, prereleases and non-`X.Y.Z` tags are
+rejected. To replay a previous build, pass the recorded tag (`MIHOMO_VERSION=<tag>
+scripts/bake-mihomo-core.sh openwrt`); the workflow itself always takes the latest stable
+release.
 
 ### OpenClash dashboard at build time
 
@@ -111,7 +126,7 @@ read-only (the update script exits before downloading), drops the “Update Zash
 Version” row, and changes the guide tip and Copy Address fallback to MetaCubeXD.
 zashboard is not baked. `verify-precompile.sh` checks the OpenClash package version,
 dashboard option contract, pin and baked UI; `verify-manifest.sh` checks the squashfs.
-To replay a specific build: `METACUBEXD_VERSION=v1.280.2 scripts/bake-openclash-dashboard.sh openwrt`.
+To replay a specific build: `METACUBEXD_VERSION=<tag> scripts/bake-openclash-dashboard.sh openwrt`.
 
 `sources.lock` is a rollback record, not a forward-compatibility promise: a
 later feed snapshot is still a fresh build.
@@ -305,8 +320,9 @@ subscription, backup and update log messages).
   `small_flash_memory` must stay `0` (`99-router-defaults`), otherwise the init
   script moves the core/geodata to `/tmp` on every start and it disappears
   after a reboot. Do not use the in-app core upload/update buttons — the
-  overlay cannot hold an extracted core; pin a new version and rebuild. Its
-  dashboard is the latest **MetaCubeXD** release resolved at build time, baked
+  overlay cannot hold an extracted core; rebuild to update (the build resolves
+  the latest stable mihomo release). Its dashboard is the latest **MetaCubeXD**
+  release resolved at build time, baked
   read-only at `/usr/share/openclash/ui/metacubexd`; zashboard is **not** baked.
   `scripts/patch-openclash-dashboard.sh` removes the feed's bundled UI tree,
   points `external-ui` at `/rom/usr/share/openclash/ui`, adds
@@ -319,24 +335,6 @@ subscription, backup and update log messages).
   writes `type 'v2ray'` + `v2ray_protocol`). Otherwise the panel stays at
   `NOT RUNNING` with no obvious error. If the generated config is empty,
   `rpcd`/`ubus` is the usual cause.
-
-### Pin a new mihomo version
-
-Edit the workflow you build with (`.github/workflows/openwrt-build-classic.yml` on
-the `classic-flavor` branch):
-
-```yaml
-env:
-  MIHOMO_VERSION: v1.19.36
-  MIHOMO_SHA256: <sha256 of mihomo-linux-arm64-<version>.gz>
-```
-
-Then run the workflow. It downloads
-`mihomo-linux-arm64-<version>.gz`, checks the SHA, verifies the ELF
-architecture, bakes the core uncompressed and records the version in
-`sources.lock`. Use a stable tag (no `Prerelease-Alpha`). The dashboard needs
-no manual bump: each build resolves the latest MetaCubeXD release (see
-[OpenClash dashboard at build time](#openclash-dashboard-at-build-time)).
 
 ## Sysupgrade and overlay
 
@@ -365,22 +363,21 @@ Overlay notes:
   providers, fake-IP history, cache) lives under `/etc/openclash/` by design
   and does count toward the overlay. After the first proxy start this is
   typically a few MiB.
-- The MetaCubeXD dashboard (7.9 MiB uncompressed) is baked in the squashfs and
-  served read-only from `/rom`; Update Dashboard fails read-only and adds
-  nothing to the overlay.
+- The MetaCubeXD dashboard is baked in the squashfs and served read-only from
+  `/rom`; Update Dashboard fails read-only and adds nothing to the overlay.
 - OpenClash's init runs an unguarded `chown root:root` on the managed core path
-  (`$meta_core_path`; older feeds used the `$CLASH` symlink). On squashfs that
-  makes overlayfs copy the whole 60.2 MiB core into the overlay on the first
-  start (UBIFS compresses it to ~22-31 MiB, most of the volume).
+  (`$CLASH` in raw upstream, `$meta_core_path` in the older vendor copy). On
+  squashfs that makes overlayfs copy the whole baked core into the overlay on
+  the first start (UBIFS compresses it to a large fraction of the volume).
   `scripts/patch-openclash-init.sh` replaces the chown with a no-op at build
   time (the core is root-owned in the squashfs), so the core stays in `/rom`;
   an image without the patch fills the overlay on the first proxy start.
 - OpenClash's first-boot script writes `/lib/upgrade/keep.d/luci-app-openclash`
   with the **whole** `/etc/openclash/` directory. On an older image a
-  keep-settings upgrade would therefore back up and restore the 60 MiB core +
-  geodata: a ~27–32 MiB archive whose extracted 70 MiB tree fills most of the
-  ~48 MiB overlay (UBIFS compresses it, but it still wastes the volume and can
-  fail if compression goes badly).
+  keep-settings upgrade would therefore back up and restore the baked core +
+  geodata: a large archive whose extracted tree fills most of the ~48 MiB
+  overlay (UBIFS compresses it, but it still wastes the volume and can fail if
+  compression goes badly).
   `files/etc/uci-defaults/zzz-openclash-keep` overrides that file with only
   `config/`, `custom/` and `overwrite/`, and `99-router-defaults` removes a
   stray `/sysupgrade.tgz` (the keep-settings archive) if an interrupted boot
@@ -396,13 +393,26 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 ## Maintenance
 
 - **Update firmware:** run the workflow again. It follows lede master and feed
-  heads, resolves the latest MetaCubeXD release and creates a release if the
-  build passes.
+  heads, resolves the latest stable mihomo core and MetaCubeXD dashboard and
+  creates a release if the build passes.
 - **If master is broken:** find the last green lede commit and rerun with
   `lede_ref=<commit>`. Feeds stay current; if they also drift, use the feed
   revisions from the last good release's `sources.lock`.
-- **Bump mihomo:** see [Pin a new mihomo version](#pin-a-new-mihomo-version).
-  Dashboards need no manual bump: each build takes the latest MetaCubeXD release.
+- **Core/dashboard versions:** need no manual bump. Each build resolves the
+  latest stable mihomo release and latest MetaCubeXD release, records them in
+  `mihomo.pin`/`metacubexd.pin` and `sources.lock`, and shows them in the release
+  notes; the core is read-only in `/rom`. To replay a previous build, pass the
+  recorded version to the bake scripts (see
+  [Cores at build time](#cores-at-build-time) and
+  [OpenClash dashboard at build time](#openclash-dashboard-at-build-time)); the
+  workflow itself always takes the latest releases.
+- **Upstream OpenClash contracts:** OpenClash comes from the explicit upstream
+  `openclash` feed (`vernesong/OpenClash` `master`); `scripts/prepare-feeds.sh`
+  strips the luci feed duplicate, `patch-openclash-*.sh` and the guard helpers
+  enforce the dashboard, init/core chown and `china_ip_route` contracts, and
+  `EXPECTED_OC_VERSION` is a deliberate review tripwire. When upstream switches
+  defaults or the guard shape, review the failing guard and update the
+  patch/verifier; do not bypass it.
 - **Bump Xray:** it comes from the helloworld `dev` feed; pin a feed revision
   in `configs/feeds.conf` if needed.
 - **Change packages or kernel options:** edit `configs/ax6000.seed`; the
@@ -429,7 +439,7 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 - **Fastpath state looks wrong:** `nft list ruleset | grep -A4 flowtable`
   (should be present only with the proxy Off) and `dmesg | grep -iE 'ppe|wed'`;
   re-run Proxy Switch to reconcile.
-- **Overlay jumped by ~28 MiB after the first proxy start:** unpatched
+- **Overlay jumped by tens of MiB after the first proxy start:** unpatched
   OpenClash copied the baked core into the overlay (see above). Current builds
   replace that chown with a no-op. On an old flash: switch the proxy Off,
   apply the fix from `scripts/patch-openclash-init.sh` to
@@ -452,10 +462,11 @@ du -xhd1 /overlay/upper 2>/dev/null | sort -n | tail
 The GitHub workflow is the authoritative recipe. A rough manual build uses the
 same repo files: clone lede, run `scripts/patch-default-settings.sh` and
 `scripts/patch-lede-tools.sh`, copy `files/` to `openwrt/files/`, update
-feeds, apply `scripts/patch-openclash-init.sh` and
-`scripts/patch-openclash-dashboard.sh`, bake the mihomo core and latest
-MetaCubeXD dashboard the same way the workflow does
-(`scripts/bake-openclash-dashboard.sh openwrt`), run
+feeds, run `scripts/prepare-feeds.sh`, apply `scripts/patch-openclash-init.sh`,
+`scripts/patch-openclash-dashboard.sh` and `scripts/patch-openclash-defaults.sh`,
+bake the latest stable mihomo core and latest MetaCubeXD dashboard the same way
+the workflow does (`scripts/bake-mihomo-core.sh openwrt`,
+`scripts/bake-openclash-dashboard.sh openwrt`), run
 `scripts/verify-precompile.sh .` and `scripts/verify-config.sh .config` before
 `make download`, then `make -j$(nproc)` and
 `scripts/verify-manifest.sh bin/targets/mediatek/filogic`. Host packages are
@@ -465,4 +476,5 @@ fewer jobs to avoid OOM during Go/Ruby builds.
 ## Sources
 
 coolsnowwolf/lede, coolsnowwolf/luci, coolsnowwolf/packages,
-fw876/helloworld, vernesong/OpenClash, MetaCubeX/mihomo, openwrt/mt76.
+fw876/helloworld, vernesong/OpenClash (explicit `openclash` feed),
+MetaCubeX/mihomo, MetaCubeX/metacubexd, openwrt/mt76.
